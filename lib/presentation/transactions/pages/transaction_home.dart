@@ -31,6 +31,9 @@ class _TransactionHomeState extends State<TransactionHome>
                       TransactionDisplay(
                         transactionsStream: streams.transactionsStream,
                         isoPostsStream: streams.isoPostsStream,
+                        sellPostsStream: streams.sellPostsStream,
+                        exchangePostsStream: streams.exchangePostsStream,
+                        tradeTransactionsStream: streams.tradeTransactionsStream,
                         currentUserId: streams.currentUserId,
                       ),
                     ],

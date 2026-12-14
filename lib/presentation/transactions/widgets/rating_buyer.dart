@@ -157,14 +157,14 @@ class RatingBuyer extends StatelessWidget {
                                                         context.read<ButtonStateCubit>().execute(
                                             usecase: UpdateDealUseCase(),
                                             params: StatusModel(
-                                                status: "Completado", 
+                                                status: status.status, 
                                                 details: "El Vendedor ha emitido una calificación al comprador", 
                                                 buyerConfirmation: status.buyerConfirmation, 
                                                 sellerConfirmation: status.sellerConfirmation, 
                                                 transactionId: status.transactionId, 
                                                 buyerId: status.buyerId, 
                                                 sellerId: status.sellerId, 
-                                                paymentDone: true, 
+                                                paymentDone: status.paymentDone, 
                                                 paymentTransferred: status.paymentTransferred, 
                                                 reimbursementDone: status.reimbursementDone, 
                                                 cancelled: status.cancelled, 

@@ -18,6 +18,7 @@ class NewTransactionModel {
   String ? typeOfDeal;
   String ? isoId;
   String ? sellId;
+  List<String> ? imageUrls;
 
   NewTransactionModel({
     required this.name,
@@ -35,7 +36,8 @@ class NewTransactionModel {
     required this.dealDetails,
     required this.typeOfDeal,
     this.isoId,
-    this.sellId
+    this.sellId,
+    this.imageUrls,
   });
 
 }

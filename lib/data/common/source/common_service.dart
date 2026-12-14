@@ -42,7 +42,7 @@ class CommonServiceImpl extends CommonService{
 
   @override
   Stream<DocumentSnapshot<Map<String, dynamic>>> getSellerProfileStream(String buyerId) {
-    var buyerProfileStream = FirebaseFirestore.instance.collection("buyers").doc(buyerId).snapshots();
+    var buyerProfileStream = FirebaseFirestore.instance.collection("sellers").doc(buyerId).snapshots();
     return buyerProfileStream;
   }
 

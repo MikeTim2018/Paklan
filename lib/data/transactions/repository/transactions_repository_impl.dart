@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:dartz/dartz.dart';
 import 'package:paklan/data/transactions/models/new_transaction.dart';
+import 'package:paklan/data/transactions/models/new_trade_transaction.dart';
 import 'package:paklan/data/transactions/models/status.dart';
 import 'package:paklan/data/transactions/models/transaction.dart';
 import 'package:paklan/data/transactions/models/user.dart';
@@ -9,6 +10,22 @@ import 'package:paklan/domain/transactions/repository/transaction.dart';
 import 'package:paklan/service_locator.dart';
 
 class TransactionsRepositoryImpl extends TransactionRepository{
+  @override
+  Stream<QuerySnapshot<Map<String, dynamic>>> getTradeTransactions() =>
+      sl<TransactionFirebaseService>().getTradeTransactions();
+
+  @override
+  Stream<DocumentSnapshot<Map<String, dynamic>>> getTradeTransaction(String transactionId) =>
+      sl<TransactionFirebaseService>().getTradeTransaction(transactionId);
+
+  @override
+  Future<Either> updateTradeTransaction(String transactionId, Map<String, dynamic> data) =>
+      sl<TransactionFirebaseService>().updateTradeTransaction(transactionId, data);
+
+  @override
+  Future<Either> createTradeTransaction(NewTradeTransactionModel trade) =>
+      sl<TransactionFirebaseService>().createTradeTransaction(trade);
+
   @override
   Stream<QuerySnapshot<Map<String, dynamic>>> getTransactions() {
     Stream<QuerySnapshot<Map<String, dynamic>>> transactions = sl<TransactionFirebaseService>().getTransactions();

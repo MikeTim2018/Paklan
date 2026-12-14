@@ -14,6 +14,7 @@ import 'package:paklan/domain/auth/entity/user.dart';
 import 'package:paklan/domain/auth/usecases/signout.dart';
 import 'package:paklan/domain/profile/usecases/upload_profile_picture.dart';
 import 'package:paklan/presentation/auth/pages/signin.dart';
+import 'package:paklan/presentation/notifications/pages/notification_center.dart';
 import 'package:paklan/presentation/home/bloc/user_info_display_cubit.dart';
 import 'package:paklan/presentation/home/bloc/user_info_display_state.dart';
 import 'package:paklan/common/bloc/photo_selection/photo_selection_cubit.dart';
@@ -48,9 +49,10 @@ class ProfileHome extends StatelessWidget {
           }
         },
         child: Scaffold(
-          appBar: const BasicAppbar(
+          appBar: BasicAppbar(
             height: 80,
-            title: Text("Información del perfil"),
+            title: const Text("Información del perfil"),
+            action: const _NotificationBell(),
           ),
           body: SingleChildScrollView(
             child: BlocBuilder<UserInfoDisplayCubit, UserInfoDisplayState>(
@@ -414,6 +416,28 @@ class ProfileHome extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _NotificationBell extends StatelessWidget {
+  const _NotificationBell();
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocBuilder<UserInfoDisplayCubit, UserInfoDisplayState>(
+      builder: (context, state) {
+        final count = state is UserInfoLoaded ? state.user.notificationNumber : 0;
+        return IconButton(
+          tooltip: 'Notificaciones',
+          onPressed: () => AppNavigator.push(context, const NotificationCenter()),
+          icon: Badge(
+            isLabelVisible: count > 0,
+            label: Text('$count'),
+            child: const Icon(Icons.notifications_outlined),
+          ),
+        );
+      },
     );
   }
 }

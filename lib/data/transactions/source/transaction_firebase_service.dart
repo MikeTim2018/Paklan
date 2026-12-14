@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:paklan/common/helper/photo_upload/photo_helper_functions.dart';
 import 'package:paklan/core/configs/algolia_configs.dart';
 import 'package:paklan/data/transactions/models/new_transaction.dart';
+import 'package:paklan/data/transactions/models/new_trade_transaction.dart';
 import 'package:paklan/data/transactions/models/status.dart';
 import 'package:paklan/data/transactions/models/transaction.dart';
 
@@ -19,9 +20,57 @@ abstract class TransactionFirebaseService{
   Stream<DocumentSnapshot<Map<String, dynamic>>> getClabes();
   Future<Either> deleteClabe(String clabe);
   Future<Either> createClabe(String clabe);
+  Stream<QuerySnapshot<Map<String, dynamic>>> getTradeTransactions();
+  Future<Either> createTradeTransaction(NewTradeTransactionModel trade);
+  Stream<DocumentSnapshot<Map<String, dynamic>>> getTradeTransaction(String transactionId);
+  Future<Either> updateTradeTransaction(String transactionId, Map<String, dynamic> data);
 }
 
 class TransactionFirebaseServiceImpl extends TransactionFirebaseService{
+
+  @override
+  Stream<QuerySnapshot<Map<String, dynamic>>> getTradeTransactions() {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    return FirebaseFirestore.instance
+        .collection('TransactionTrade')
+        .where(Filter.or(
+          Filter('traderAId', isEqualTo: uid),
+          Filter('traderBId', isEqualTo: uid),
+        ))
+        .snapshots();
+  }
+
+  @override
+  Stream<DocumentSnapshot<Map<String, dynamic>>> getTradeTransaction(String transactionId) {
+    return FirebaseFirestore.instance.collection('TransactionTrade').doc(transactionId).snapshots();
+  }
+
+  @override
+  Future<Either> updateTradeTransaction(String transactionId, Map<String, dynamic> data) async {
+    try {
+      await FirebaseFirestore.instance.collection('TransactionTrade').doc(transactionId).update({
+        ...data,
+        'updatedDate': FieldValue.serverTimestamp(),
+      });
+      return Right('Trade Updated!');
+    } catch (error) {
+      return Left(error);
+    }
+  }
+
+  @override
+  Future<Either> createTradeTransaction(NewTradeTransactionModel trade) async {
+    try {
+      final doc = await FirebaseFirestore.instance.collection('TransactionTrade').add({
+        ...trade.toMap(),
+        'createdDate': FieldValue.serverTimestamp(),
+      });
+      await doc.update({'transactionId': doc.id});
+      return Right('Trade Created!');
+    } catch (error) {
+      return Left(error);
+    }
+  }
 
 
 @override
@@ -30,7 +79,7 @@ Stream<QuerySnapshot<Map<String, dynamic>>> getTransactions() {
   
   return FirebaseFirestore.instance
     .collection('transactions')
-    .where("status", whereIn: ["Enviado", "Depositado", "Aceptado"])  // ✅ Simpler
+    .where("status", whereIn: ["En trato", "Enviado", "Depositado", "Liberar", "Aceptado"])
     .where(
       Filter.or(
         Filter("members.buyerId", isEqualTo: currentUser?.uid),
@@ -75,14 +124,19 @@ Stream<QuerySnapshot<Map<String, dynamic>>> getTransactions() {
     else{
       fee = (transactionAmount * 0.07).truncateToDouble().toStringAsFixed(2);
     }
-    dynamic photoHelper = PhotoHelperFunctions();
-    String currUser = FirebaseAuth.instance.currentUser!.uid;
-    final List<String> generatedPaths = photoHelper.generatePaths(newTransaction, currUser);
-    List<String> urls = await photoHelper.uploadImagesAndWaitForResize(
-      images: newTransaction.images!, 
-      originalPaths: generatedPaths,
-      resizeSuffix: '_700x700',
-    );
+    List<String> urls;
+    if (newTransaction.images == null || newTransaction.images!.isEmpty) {
+      urls = newTransaction.imageUrls ?? [];
+    } else {
+      dynamic photoHelper = PhotoHelperFunctions();
+      String currUser = FirebaseAuth.instance.currentUser!.uid;
+      final List<String> generatedPaths = photoHelper.generatePaths(newTransaction, currUser);
+      urls = await photoHelper.uploadImagesAndWaitForResize(
+        images: newTransaction.images!, 
+        originalPaths: generatedPaths,
+        resizeSuffix: '_700x700',
+      );
+    }
     DocumentReference<Map<String, dynamic>> transactionDoc = await FirebaseFirestore.instance.collection("transactions").add(
       {"name": newTransaction.name,
         "amount": newTransaction.amount,
@@ -100,6 +154,7 @@ Stream<QuerySnapshot<Map<String, dynamic>>> getTransactions() {
        },
        "isoId": newTransaction.isoId,
        "sellId": newTransaction.sellId,
+       "createdBy": FirebaseAuth.instance.currentUser?.uid,
       }
     );
     DocumentReference<Map<String, dynamic>> statusRef = await FirebaseFirestore.instance.collection("transactions/${transactionDoc.id}/status").add(
@@ -124,6 +179,18 @@ Stream<QuerySnapshot<Map<String, dynamic>>> getTransactions() {
       }
         );
     await statusRef.update({"statusId": statusRef.id});
+    if (newTransaction.sellId != null && newTransaction.status == "En trato") {
+      final sellPostRef = FirebaseFirestore.instance.collection("SellPosts").doc(newTransaction.sellId);
+      final sellPost = await sellPostRef.get();
+      await sellPostRef.update({"status": "En trato"});
+      final sellStatusId = sellPost.data()?["statusId"];
+      if (sellStatusId != null) {
+        await FirebaseFirestore.instance
+            .collection("SellPosts/${newTransaction.sellId}/status")
+            .doc(sellStatusId)
+            .update({"status": "En trato", "details": newTransaction.details});
+      }
+    }
     return Right("Transaction Created!");
   }catch (error){
     return Left(error);

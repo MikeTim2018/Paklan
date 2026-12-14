@@ -19,7 +19,8 @@ class Settings extends StatelessWidget{
   final Stream<DocumentSnapshot<Map<String, dynamic>>> _clabeStream = sl<GetClabesUseCase>().call();
   final TextEditingController _clabeCon = TextEditingController();
   final GlobalKey<FormState> _formKeyHist = GlobalKey<FormState>();
-  Settings({super.key});
+  final bool embedded;
+  Settings({super.key, this.embedded = false});
 
   @override
   Widget build(BuildContext context) {
@@ -82,7 +83,7 @@ class Settings extends StatelessWidget{
                 return listNoClabes(context);
               }
               return Scaffold(
-                  appBar: BasicAppbar(hideBack: true,),
+                  appBar: embedded ? null : BasicAppbar(hideBack: true,),
                   body: SingleChildScrollView(
                         child: Center(
                           child: Column(

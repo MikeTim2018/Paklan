@@ -29,6 +29,7 @@ import 'package:paklan/domain/transactions/entity/transaction.dart';
 import 'package:paklan/domain/transactions/usecases/update_deal.dart';
 import 'package:paklan/domain/transactions/usecases/get_transaction.dart';
 import 'package:paklan/presentation/payments/pages/payment.dart';
+import 'package:paklan/presentation/payments/pages/seller_onboarding_screen.dart';
 import 'package:paklan/presentation/transactions/bloc/stepper_selection_cubit.dart';
 import 'package:paklan/presentation/transactions/widgets/cancel_deal.dart';
 import 'package:paklan/presentation/transactions/widgets/rating.dart';
@@ -52,6 +53,8 @@ class _TransactionDetailState extends State<TransactionDetail> {
   late final Stream<DocumentSnapshot<Map<String, dynamic>>> _buyerSellerProfileStream;
   late final Stream<DocumentSnapshot<Map<String, dynamic>>> _userProfileStream;
   late var _combinedStreams;
+  bool _sellerRated = false;
+  bool _buyerRated = false;
   late var isSeller;
   
   // 2. Keep controllers here so they survive rebuilds
@@ -233,6 +236,9 @@ class _TransactionDetailState extends State<TransactionDetail> {
                       element.data() as Map<String, dynamic>
                     ).toEntity()
                   ).toList()[0];
+                  final statusDocs = state.data![0].docs;
+                  _sellerRated = statusDocs.any((d) => (d.data() as Map<String, dynamic>)['sellerRating'] != null);
+                  _buyerRated = statusDocs.any((d) => (d.data() as Map<String, dynamic>)['buyerRating'] != null);
                   UserEntity buyerSellerEntityUser = UserModel.fromMap(
                           state.data![2].data()! as Map<String, dynamic>)
                       .toEntity();
@@ -273,7 +279,11 @@ class _TransactionDetailState extends State<TransactionDetail> {
                   }
                   return BlocBuilder<StepperSelectionCubit, int>(
                       builder: (context, stepperState){
+                      // 0 Enviado, 1 Confirmado, 2 Pagado, 3 Verificación Paklan, 4 Completado
                       if(statusEntity.paymentDone!){
+                        context.read<StepperSelectionCubit>().selectStep(5);
+                      }
+                      else if(statusEntity.paymentTransferred! && statusEntity.status == 'Liberar'){
                         context.read<StepperSelectionCubit>().selectStep(4);
                       }
                       else if(statusEntity.paymentTransferred!){
@@ -805,77 +815,93 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
         ),
     );
   }
-  if (currentUser == 'Vendedor' && state.status == 'Completado' && state.completedRatingMessageForBuyer!.isEmpty){
-    return calificarUsuario(context, state);
-  }
   if(state.status == 'Completado'){
+    final bool canRate = currentUser == 'Comprador' ? !_sellerRated : !_buyerRated;
     return Padding(
       padding: const EdgeInsets.all(15.0),
-      child: Text(
-        "No hay acciones a realizar, el trato ya fué completado",
-        style: TextStyle(fontSize: 16),
-        ),
-    );
-  }
-  if(currentUser == 'Vendedor' && state.paymentTransferred!){
-    return Padding(
-      padding: const EdgeInsets.all(15.0),
-      child: Text(
-        "No hay acciones de tu parte, el comprador ya realizó la transferencia, sigue en espera de que el comprador te libere el pago",
-        style: TextStyle(fontSize: 16),
-        ),
-    );
-  
-  }
-  if(currentUser == 'Comprador' && state.paymentTransferred!){
-    return Column(
-      children: [
-        Text("Liberar el pago al vendedor",
-        style: TextStyle(
-          fontSize: 16
-        ),),
-        SizedBox(height: 5,),
-        Row(
-          children: [
-            SizedBox(width: 35,),
-            liberarPago(context, state),
-            SizedBox(width: 55,),
-            ElevatedButton(
-            style:  ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-               minimumSize: Size(
-                120,
-                50
-               ),
-             ),
-              child: Row(
-                children: [
-                  Text(
-                    "Cancelar",
-                    style: TextStyle(color: Colors.white),
-                    ),
-                    SizedBox(width: 5,),
-                    Icon(Icons.sms_failed_sharp)
-                ],
-              ),
-              onPressed: () {
-                Navigator.of(context).push(
-                                    CupertinoSheetRoute<void>(
-                                     scrollableBuilder: (BuildContext context, ScrollController controller) {
-      WidgetBuilder widgetBuilder = (BuildContext context) => CancelDeal(
-                                      transaction: transaction,
-                                      status: state,
-                                      currentUserId: currentUserId,
-                                      );
-      return widgetBuilder(context);
-    },
-                                    ),
-                                    );
-              }
-              ),
+      child: Column(
+        children: [
+          Text(
+            currentUser == 'Comprador'
+                ? "Paklan verificó los productos y el pago fue liberado al vendedor. El trato quedó completado."
+                : "Paklan verificó tus productos y el pago fue transferido a tu cuenta. El trato quedó completado.",
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16),
+          ),
+          if (canRate) ...[
+            SizedBox(height: 10,),
+            currentUser == 'Comprador' ? calificarVendedor(context, state) : calificarUsuario(context, state),
           ],
-        )
-      ],
+          if (currentUser == 'Vendedor') ...[
+            SizedBox(height: 10,),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
+              child: Text("Configurar cuenta de cobro"),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+  if(state.status == 'Liberar'){
+    return Padding(
+      padding: const EdgeInsets.all(15.0),
+      child: Column(
+        children: [
+          Text(
+            currentUser == 'Comprador'
+                ? "Paklan verificó los productos. Estamos liberando el pago al vendedor."
+                : "Paklan verificó tus productos. Estamos transfiriendo el pago a tu cuenta de cobro; si aún no la has configurado, hazlo para recibir el dinero.",
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16),
+          ),
+          if (currentUser == 'Vendedor') ...[
+            SizedBox(height: 10,),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
+              child: Text("Configurar cuenta de cobro"),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+  if(state.paymentTransferred!){
+    return Padding(
+      padding: const EdgeInsets.all(15.0),
+      child: Column(
+        children: [
+          Text(
+            currentUser == 'Comprador'
+                ? "Tu pago está resguardado por Paklan. Los recursos se liberarán al vendedor una vez que Paklan reciba y verifique los productos."
+                : "Para liberar el pago, envía los productos a la bodega de Paklan. Una vez recibidos y verificados, se liberarán los recursos.",
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16),
+          ),
+          if (currentUser == 'Vendedor') ...[
+            SizedBox(height: 10,),
+            Text(
+              "Para recibir el dinero necesitas una cuenta de cobro.",
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, color: Colors.black54),
+            ),
+            SizedBox(height: 10,),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
+              child: Text("Configurar cuenta de cobro"),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
   if(currentUser == 'Comprador' && state.buyerConfirmation! && state.sellerConfirmation!){
@@ -1117,7 +1143,7 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
       );
   }
 
-Builder liberarPago(BuildContext mainContext, StatusEntity state) {
+Builder calificarVendedor(BuildContext mainContext, StatusEntity state) {
   return Builder(
             builder: (mainContext) {
               return ElevatedButton(
@@ -1128,11 +1154,11 @@ Builder liberarPago(BuildContext mainContext, StatusEntity state) {
                 child:  Row(
                 children: [
                   Text(
-                    "Liberar Pago",
+                    "Calificar Vendedor",
                     style: TextStyle(color: Colors.white),
                     ),
                     SizedBox(width: 5,),
-                    Icon(Icons.payments_sharp)
+                    Icon(Icons.rate_review_sharp)
                 ],
               ),
                 onPressed: () {
@@ -1294,10 +1320,27 @@ class StepperDeal extends StatelessWidget {
     
           EasyStep(
           enabled: false,
+          customStep: Opacity(
+            opacity: context.read<StepperSelectionCubit>().selectedIndex >= 3 ? 1 : 0.3,
+            child: const Icon(Icons.verified_user_outlined, size: 32),
+          ),
+          customTitle: const Text(
+            "Verificación\n por Paklan",
+            maxLines: 2,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w500
+              )
+            )
+          ),
+
+          EasyStep(
+          enabled: false,
           customStep: ClipRRect(
             borderRadius: BorderRadiusGeometry.circular(15),
             child: Opacity(
-              opacity: context.read<StepperSelectionCubit>().selectedIndex >= 3 ? 1 : 0.3,
+              opacity: context.read<StepperSelectionCubit>().selectedIndex >= 4 ? 1 : 0.3,
               child: SvgPicture.asset(
                 AppVectors.finish,
                 height: 38,

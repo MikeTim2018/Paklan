@@ -1,6 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:paklan/domain/sell/usecases/get_sell_posts.dart';
+import 'package:paklan/domain/exchange/usecases/get_exchange_posts.dart';
+import 'package:paklan/domain/transactions/usecases/get_trade_transactions.dart';
 import 'package:paklan/domain/transactions/usecases/get_transactions.dart';
 import 'package:paklan/domain/in_search_of/usecases/get_iso_posts.dart';
 import 'package:paklan/service_locator.dart';
@@ -27,6 +30,9 @@ class AppStreamsProvider extends StatefulWidget {
 class _AppStreamsProviderState extends State<AppStreamsProvider> {
   late final Stream<QuerySnapshot> _transactionsStream;
   late final Stream<QuerySnapshot> _isoPostsStream;
+  late final Stream<QuerySnapshot> _sellPostsStream;
+  late final Stream<QuerySnapshot> _exchangePostsStream;
+  late final Stream<QuerySnapshot> _tradeTransactionsStream;
   late final String _currentUserId;
   
   @override
@@ -41,6 +47,18 @@ class _AppStreamsProviderState extends State<AppStreamsProvider> {
     _isoPostsStream = sl<GetIsoPostsUseCase>()
       .call()
       .shareReplay(maxSize: 1);  // ✅ Replays last event to new listeners
+
+    _sellPostsStream = sl<GetSellPostsUseCase>()
+      .call()
+      .shareReplay(maxSize: 1);  // ✅ Replays last event to new listeners
+    
+    _exchangePostsStream = sl<GetExchangePostsUseCase>()
+      .call()
+      .shareReplay(maxSize: 1);
+    
+    _tradeTransactionsStream = sl<GetTradeTransactionsUseCase>()
+      .call()
+      .shareReplay(maxSize: 1);
     
     _currentUserId = FirebaseAuth.instance.currentUser?.uid ?? '';
     
@@ -58,6 +76,9 @@ class _AppStreamsProviderState extends State<AppStreamsProvider> {
     return _InheritedAppStreams(
       transactionsStream: _transactionsStream,
       isoPostsStream: _isoPostsStream,
+      sellPostsStream: _sellPostsStream,
+      exchangePostsStream: _exchangePostsStream,
+      tradeTransactionsStream: _tradeTransactionsStream,
       currentUserId: _currentUserId,
       child: widget.child,
     );
@@ -67,11 +88,17 @@ class _AppStreamsProviderState extends State<AppStreamsProvider> {
 class _InheritedAppStreams extends InheritedWidget {
   final Stream<QuerySnapshot> transactionsStream;
   final Stream<QuerySnapshot> isoPostsStream;
+  final Stream<QuerySnapshot> sellPostsStream;
+  final Stream<QuerySnapshot> exchangePostsStream;
+  final Stream<QuerySnapshot> tradeTransactionsStream;
   final String currentUserId;
   
   const _InheritedAppStreams({
     required this.transactionsStream,
     required this.isoPostsStream,
+    required this.sellPostsStream,
+    required this.exchangePostsStream,
+    required this.tradeTransactionsStream,
     required this.currentUserId,
     required Widget child,
   }) : super(child: child);

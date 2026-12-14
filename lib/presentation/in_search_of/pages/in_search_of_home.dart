@@ -65,7 +65,7 @@ class _InSearchOfHomeState extends State<InSearchOfHome>
             height: 100,
             child: Column(
               children: [
-                Text("Personas en busca de tu producto"),
+                Text("Personas en busca de productos", style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),),
                 SizedBox(height: 10,),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,

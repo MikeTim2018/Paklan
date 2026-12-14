@@ -5,10 +5,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_multi_select_items/flutter_multi_select_items.dart';
 import 'package:paklan/common/bloc/bottom_nav_bar/bottom_nav_cubit.dart';
+import 'package:paklan/common/widgets/image_gallery.dart';
 import 'package:paklan/core/configs/assets/app_images.dart';
 import 'package:paklan/core/configs/theme/app_colors.dart';
 import 'package:paklan/data/in_search_of/models/in_search_of.dart';
+import 'package:paklan/data/sell/models/sell.dart';
+import 'package:paklan/data/exchange/models/exchange.dart';
+import 'package:paklan/domain/exchange/entity/exchange.dart';
+import 'package:paklan/data/transactions/models/trade_transaction.dart';
+import 'package:paklan/presentation/transactions/pages/trade_transaction_detail.dart';
+import 'package:paklan/domain/transactions/entity/trade_transaction.dart';
+import 'package:paklan/presentation/exchange/pages/exchange_detail.dart';
+import 'package:paklan/presentation/exchange/pages/exchange_home.dart';
 import 'package:paklan/data/transactions/models/transaction.dart';
+import 'package:paklan/domain/sell/entity/sell.dart';
+import 'package:paklan/presentation/sell/pages/sell_detail.dart';
+import 'package:paklan/presentation/sell/pages/sell_home.dart';
 import 'package:paklan/domain/in_search_of/entity/in_search_of.dart';
 import 'package:paklan/domain/transactions/entity/transaction.dart';
 import 'package:paklan/presentation/in_search_of/pages/in_search_of_detail.dart';
@@ -21,6 +33,9 @@ import 'package:rxdart/rxdart.dart';
 class TransactionDisplay extends StatefulWidget {
   final Stream<QuerySnapshot> transactionsStream;
   final Stream<QuerySnapshot> isoPostsStream;
+  final Stream<QuerySnapshot> sellPostsStream;
+  final Stream<QuerySnapshot> exchangePostsStream;
+  final Stream<QuerySnapshot> tradeTransactionsStream;
   final String currentUserId;
   
   const TransactionDisplay({
@@ -28,6 +43,9 @@ class TransactionDisplay extends StatefulWidget {
     required this.transactionsStream,
     required this.isoPostsStream,
     required this.currentUserId,
+    required this.sellPostsStream,
+    required this.exchangePostsStream,
+    required this.tradeTransactionsStream,
   });
 
   @override
@@ -50,11 +68,14 @@ class _TransactionDisplayState extends State<TransactionDisplay>
     _scrollController = ScrollController();
     _multicontroller = MultiSelectController<String>();
     _isoScrollController = ScrollController();
-    _combinedStreams = CombineLatestStream.combine2(
+    _combinedStreams = CombineLatestStream.combine5(
       widget.transactionsStream,
       widget.isoPostsStream,
-      (QuerySnapshot transactionStreamData, QuerySnapshot isoStreamData) => 
-        [transactionStreamData, isoStreamData],
+      widget.sellPostsStream,
+      widget.exchangePostsStream,
+      widget.tradeTransactionsStream,
+      (QuerySnapshot transactionStreamData, QuerySnapshot isoStreamData, QuerySnapshot sellPostsStreamData, QuerySnapshot exchangePostsStreamData, QuerySnapshot tradeStreamData) => 
+        [transactionStreamData, isoStreamData, sellPostsStreamData, exchangePostsStreamData, tradeStreamData],
     );
   }
 
@@ -110,8 +131,24 @@ class _TransactionDisplayState extends State<TransactionDisplay>
                 List<InSearchOfEntity> listISOPosts = state.data![1].docs.map(
                           (element) => InSearchOfModel.fromMap(element.data() as Map<String, dynamic>).toEntity()
                           ).toList();
+                List<SellEntity> listSellPosts = state.data![2].docs.map(
+                          (element) => SellModel.fromMap(element.data() as Map<String, dynamic>).toEntity()
+                          ).toList();
+                List<ExchangeEntity> listExchangePosts = state.data![3].docs.map(
+                          (element) => ExchangeModel.fromMap(element.data() as Map<String, dynamic>).toEntity()
+                          ).toList();
+                List<TradeTransactionEntity> listTrades = state.data![4].docs.map(
+                          (element) => TradeTransactionModel.fromMap(element.data() as Map<String, dynamic>).toEntity()
+                          ).toList();
                 if (state.data == null || state.data![0].docs.isEmpty){
-                  return  SectionIsoPosts(isoPosts: listISOPosts, currentUserId: widget.currentUserId); 
+                  return Column(
+                    children: [
+                      SectionTradeTransactions(trades: listTrades, currentUserId: widget.currentUserId),
+                      SectionSellPosts(sellPosts: listSellPosts, currentUserId: widget.currentUserId),
+                      SectionExchangePosts(exchangePosts: listExchangePosts, currentUserId: widget.currentUserId),
+                      SectionIsoPosts(isoPosts: listISOPosts, currentUserId: widget.currentUserId),
+                    ],
+                  );
                 }
                 List<TransactionEntity> listEntities = state.data![0].docs.map(
                           (element) => TransactionModel.fromMap(element.data() as Map<String, dynamic>).toEntity()
@@ -177,6 +214,14 @@ class _TransactionDisplayState extends State<TransactionDisplay>
                                           )
                                         ),
                                       MultiSelectCard(
+                                        value: 'En trato', 
+                                        label: 'En trato', 
+                                        selected: false,
+                                        textStyles: MultiSelectItemTextStyles(
+                                          selectedTextStyle: TextStyle(color: Colors.black87)
+                                          )
+                                        ),
+                                      MultiSelectCard(
                                         value: 'Depositado', 
                                         label: 'Depositado', 
                                         selected: false,
@@ -219,16 +264,16 @@ class _TransactionDisplayState extends State<TransactionDisplay>
                               return listTransactions(context, listEntities,_scrollController, widget.currentUserId);
                             }
                             return listTransactions(context, listEntities.where((element) {
-                                  return context.read<StatusFilterSelectionCubit>().selectedFilters.contains(element.status);
+                                  return context.read<StatusFilterSelectionCubit>().selectedFilters.contains(element.status == 'Liberar' ? 'Depositado' : element.status);
                                 }).toList(),
                               _scrollController, widget.currentUserId
                               );
                           }
                         ),
+                        SectionTradeTransactions(trades: listTrades, currentUserId: widget.currentUserId),
+                        SectionSellPosts(sellPosts: listSellPosts, currentUserId: widget.currentUserId),
+                        SectionExchangePosts(exchangePosts: listExchangePosts, currentUserId: widget.currentUserId),
                         SectionIsoPosts(isoPosts: listISOPosts, currentUserId: widget.currentUserId),
-                        //_buildCategoryCarousel("Venta", listEntities, context, onTapSeeMore: () {
-                        //  context.read<BottomNavCubit>().changeSelectedIndex(2);
-                        //}),
                         
                       ],
                   );
@@ -591,7 +636,318 @@ Widget listISOPosts(BuildContext context, List<InSearchOfEntity> status, ScrollC
             );
   }
 
+class SectionSellPosts extends StatelessWidget {
+  const SectionSellPosts({
+    super.key,
+    required List<SellEntity> sellPosts,
+    required this.currentUserId,
+  }) : _sellPosts = sellPosts;
 
+  final List<SellEntity> _sellPosts;
+  final String currentUserId;
 
+  @override
+  Widget build(BuildContext context) {
+    return _buildCategoryCarouselSell("Se vende", _sellPosts, context, currentUserId,
+    onTapSeeMore: () {
+      context.read<BottomNavCubit>().changeSelectedIndex(2);
+    });
+  }
+}
 
-  
+Widget _buildCategoryCarouselSell(
+  String categoryTitle,
+  List<SellEntity> items,
+  BuildContext context,
+  String currentUserId,
+  {VoidCallback? onTapSeeMore}
+) {
+  if (items.isEmpty) return const SizedBox.shrink();
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const SizedBox(height: 10,),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16.0),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Text(
+              categoryTitle,
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.5,
+              ),
+            ),
+            GestureDetector(
+              onTap: onTapSeeMore,
+              child: const Row(
+                children: [
+                  Text(
+                    'Ver más',
+                    style: TextStyle(
+                      color: AppColors.primaryButton,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
+                  SizedBox(width: 4),
+                  Icon(
+                    Icons.arrow_forward_ios,
+                    size: 14,
+                    color: AppColors.primaryButton,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      listSellPosts(context, items, ScrollController(), currentUserId),
+    ],
+  );
+}
+
+Widget listSellPosts(BuildContext context, List<SellEntity> status, ScrollController scrollController, String user) {
+  return SizedBox(
+    height: 250,
+    width: MediaQuery.sizeOf(context).width * 0.95,
+    child: RawScrollbar(
+      controller: scrollController,
+      thumbVisibility: true,
+      thumbColor: Colors.black12,
+      timeToFade: const Duration(seconds: 1),
+      thickness: 3.5,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        controller: scrollController,
+        padding: const EdgeInsets.all(9),
+        shrinkWrap: true,
+        itemBuilder: (context, index) {
+          return GestureDetector(
+            onTap: () {
+              Navigator.of(context).push(
+                CupertinoSheetRoute<void>(
+                  scrollableBuilder: (BuildContext context, ScrollController controller) {
+                    return SellDetail(sellEntity: status[index]);
+                  },
+                ),
+              );
+            },
+            child: sellTile(status, index, user, context),
+          );
+        },
+        separatorBuilder: (context, index) => const SizedBox(width: 10,),
+        itemCount: status.length,
+      ),
+    ),
+  );
+}
+
+class SectionExchangePosts extends StatelessWidget {
+  const SectionExchangePosts({
+    super.key,
+    required List<ExchangeEntity> exchangePosts,
+    required this.currentUserId,
+  }) : _exchangePosts = exchangePosts;
+
+  final List<ExchangeEntity> _exchangePosts;
+  final String currentUserId;
+
+  @override
+  Widget build(BuildContext context) {
+    return _buildCategoryCarouselExchange("Trueque", _exchangePosts, context, currentUserId,
+    onTapSeeMore: () {
+      context.read<BottomNavCubit>().changeSelectedIndex(3);
+    });
+  }
+}
+
+Widget _buildCategoryCarouselExchange(
+  String categoryTitle,
+  List<ExchangeEntity> items,
+  BuildContext context,
+  String currentUserId,
+  {VoidCallback? onTapSeeMore}
+) {
+  if (items.isEmpty) return const SizedBox.shrink();
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const SizedBox(height: 10,),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16.0),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Text(
+              categoryTitle,
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.5,
+              ),
+            ),
+            GestureDetector(
+              onTap: onTapSeeMore,
+              child: const Row(
+                children: [
+                  Text(
+                    'Ver más',
+                    style: TextStyle(
+                      color: AppColors.primaryButton,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
+                  SizedBox(width: 4),
+                  Icon(
+                    Icons.arrow_forward_ios,
+                    size: 14,
+                    color: AppColors.primaryButton,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      listExchangePosts(context, items, ScrollController(), currentUserId),
+    ],
+  );
+}
+
+Widget listExchangePosts(BuildContext context, List<ExchangeEntity> status, ScrollController scrollController, String user) {
+  return SizedBox(
+    height: 250,
+    width: MediaQuery.sizeOf(context).width * 0.95,
+    child: RawScrollbar(
+      controller: scrollController,
+      thumbVisibility: true,
+      thumbColor: Colors.black12,
+      timeToFade: const Duration(seconds: 1),
+      thickness: 3.5,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        controller: scrollController,
+        padding: const EdgeInsets.all(9),
+        shrinkWrap: true,
+        itemBuilder: (context, index) {
+          return GestureDetector(
+            onTap: () {
+              Navigator.of(context).push(
+                CupertinoSheetRoute<void>(
+                  scrollableBuilder: (BuildContext context, ScrollController controller) {
+                    return ExchangeDetail(exchangeEntity: status[index]);
+                  },
+                ),
+              );
+            },
+            child: exchangeTile(status, index, user, context),
+          );
+        },
+        separatorBuilder: (context, index) => const SizedBox(width: 10,),
+        itemCount: status.length,
+      ),
+    ),
+  );
+}
+
+class SectionTradeTransactions extends StatelessWidget {
+  const SectionTradeTransactions({
+    super.key,
+    required this.trades,
+    required this.currentUserId,
+  });
+
+  final List<TradeTransactionEntity> trades;
+  final String currentUserId;
+
+  @override
+  Widget build(BuildContext context) {
+    if (trades.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 20),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16.0),
+          child: Text("Trueques en curso", style: TextStyle(fontSize: 20)),
+        ),
+        SizedBox(
+          height: 230,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(9),
+            itemCount: trades.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 10),
+            itemBuilder: (context, index) => _tradeTile(context, trades[index]),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tradeTile(BuildContext context, TradeTransactionEntity trade) {
+    final isTraderA = trade.traderAId == currentUserId;
+    final otherName = isTraderA ? trade.traderBDisplayName : trade.traderADisplayName;
+    final receiving = [
+      ...trade.itemsReceiving,
+      if (trade.money != null) '\$${trade.money!.toStringAsFixed(2)}',
+    ];
+    return GestureDetector(
+      onTap: () => Navigator.of(context).push(
+        CupertinoSheetRoute<void>(
+          scrollableBuilder: (context, controller) => TradeTransactionDetail(trade: trade),
+        ),
+      ),
+      child: SizedBox(
+      width: MediaQuery.sizeOf(context).width * 0.45,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          color: AppColors.background,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: 110,
+                width: double.infinity,
+                child: ImageGallery(images: trade.imageUrls, height: 110),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(trade.productOffered,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    Text(otherName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.black54, fontSize: 11)),
+                    const SizedBox(height: 4),
+                    Text('${isTraderA ? 'Recibes' : 'Ofreces'}: ${receiving.join(', ')}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+}

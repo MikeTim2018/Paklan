@@ -8,13 +8,13 @@ import 'package:paklan/common/widgets/appbar/app_bar.dart';
 import 'package:paklan/common/widgets/button/basic_app_button.dart';
 import 'package:paklan/core/configs/assets/app_images.dart';
 import 'package:paklan/core/configs/theme/app_colors.dart';
-import 'package:paklan/data/in_search_of/models/in_search_of.dart';
-import 'package:paklan/domain/in_search_of/entity/in_search_of.dart';
-import 'package:paklan/presentation/in_search_of/bloc/search_iso_posts_cubit.dart';
-import 'package:paklan/presentation/in_search_of/bloc/search_iso_posts_state.dart';
-import 'package:paklan/presentation/in_search_of/pages/in_search_of_create_post.dart';
-import 'package:paklan/presentation/in_search_of/pages/in_search_of_detail.dart';
-import 'package:paklan/presentation/in_search_of/widgets/search_field_iso.dart';
+import 'package:paklan/data/sell/models/sell.dart';
+import 'package:paklan/domain/sell/entity/sell.dart';
+import 'package:paklan/presentation/sell/bloc/search_sell_posts_cubit.dart';
+import 'package:paklan/presentation/sell/bloc/search_sell_posts_state.dart';
+import 'package:paklan/presentation/sell/pages/sell_create_post.dart';
+import 'package:paklan/presentation/sell/pages/sell_detail.dart';
+import 'package:paklan/presentation/sell/widgets/search_field_sell.dart';
 import 'package:paklan/presentation/transactions/bloc/status_filter_history_selection_cubit.dart';
 import 'package:flutter_multi_select_items/flutter_multi_select_items.dart';
 import 'package:intl/intl.dart' show toBeginningOfSentenceCase;
@@ -55,7 +55,7 @@ class _SellHomeState extends State<SellHome>
     return MultiBlocProvider(
       providers: [
         BlocProvider(create: (context) => StatusFilterHistorySelectionCubit()),
-        BlocProvider(create: (context) => SearchIsoPostsCubit())
+        BlocProvider(create: (context) => SearchSellPostsCubit())
       ],
       child: Scaffold(
         appBar: BasicAppbar(
@@ -65,15 +65,17 @@ class _SellHomeState extends State<SellHome>
             height: 80,
             child: Column(
               children: [
+                Text("Venta de productos", style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),),
+                    SizedBox(height: 7,),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    Expanded(child: SearchFieldIso()),
+                    Expanded(child: SearchFieldSell()),
                     SizedBox(
                       width: MediaQuery.sizeOf(context).width * 0.28,
                       child: BasicAppButton(
                         onPressed: (){
-                          AppNavigator.push(context, InSearchOfCreatePost());
+                          AppNavigator.push(context, SellCreatePost());
                         },
                         title: "Publicar"
                       ),
@@ -85,23 +87,23 @@ class _SellHomeState extends State<SellHome>
           ),
           hideBack: true,
         ),
-        body: BlocBuilder<SearchIsoPostsCubit, SearchIsoPostsState>(
+        body: BlocBuilder<SearchSellPostsCubit, SearchSellPostsState>(
           builder: (context, state) {
-            if (state is ISOPostLoading){
+            if (state is SellPostLoading){
               return const Center(child: CircularProgressIndicator());
             }
-            if (state is ISOPostLoaded){
+            if (state is SellPostLoaded){
               return SingleChildScrollView(
                 child: _buildCategoryCarousel(
                   'Productos encontrados',
                   state.posts, 
                   context,
                   streams.currentUserId,
-                  onTapSeeMore: () => context.read<SearchIsoPostsCubit>().resetSearch()
+                  onTapSeeMore: () => context.read<SearchSellPostsCubit>().resetSearch()
                 ),
               );
             }
-            if (state is ISOPostEmpty){
+            if (state is SellPostEmpty){
               return Column(
                 children: [
                   Padding(
@@ -114,8 +116,8 @@ class _SellHomeState extends State<SellHome>
                 ],
               );
             }
-            return BuildIsoPosts(
-              isoPostsStream: streams.isoPostsStream, 
+            return BuildSellPosts(
+              sellPostsStream: streams.sellPostsStream, 
               multicontroller2: _multicontroller2, 
               currentUserId: streams.currentUserId
             );
@@ -127,7 +129,7 @@ class _SellHomeState extends State<SellHome>
 
   Widget _buildCategoryCarousel(
     String categoryTitle, 
-    List<InSearchOfEntity> items, 
+    List<SellEntity> items, 
     BuildContext context,
     String currentUserId,
     {VoidCallback? onTapSeeMore}
@@ -193,23 +195,23 @@ class _SellHomeState extends State<SellHome>
   }
 }
 
-class BuildIsoPosts extends StatefulWidget {  // ✅ Change to StatefulWidget
-  final Stream<QuerySnapshot<Object?>> isoPostsStream;
+class BuildSellPosts extends StatefulWidget {  // ✅ Change to StatefulWidget
+  final Stream<QuerySnapshot<Object?>> sellPostsStream;
   final MultiSelectController<String> multicontroller2;
   final String currentUserId;
   
-  const BuildIsoPosts({
+  const BuildSellPosts({
     super.key,
-    required this.isoPostsStream,
+    required this.sellPostsStream,
     required this.multicontroller2,
     required this.currentUserId,
   });
 
   @override
-  State<BuildIsoPosts> createState() => _BuildIsoPostsState();
+  State<BuildSellPosts> createState() => _BuildSellPostsState();
 }
 
-class _BuildIsoPostsState extends State<BuildIsoPosts> {
+class _BuildSellPostsState extends State<BuildSellPosts> {
   late final ScrollController _scrollController;  // ✅ Create once
   
   @override
@@ -227,7 +229,7 @@ class _BuildIsoPostsState extends State<BuildIsoPosts> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot>(
-      stream: widget.isoPostsStream,
+      stream: widget.sellPostsStream,
       builder: (context, AsyncSnapshot<QuerySnapshot> state) {
         if (!state.hasData && state.connectionState == ConnectionState.waiting) {
           return SizedBox(
@@ -266,8 +268,8 @@ class _BuildIsoPostsState extends State<BuildIsoPosts> {
           return listNoDeal(context);
         }
         
-        List<InSearchOfEntity> listEntities = state.data!.docs.map(
-          (element) => InSearchOfModel.fromMap(element.data() as Map<String, dynamic>).toEntity()
+        List<SellEntity> listEntities = state.data!.docs.map(
+          (element) => SellModel.fromMap(element.data() as Map<String, dynamic>).toEntity()
         ).toList();
         
         return SingleChildScrollView(
@@ -386,7 +388,7 @@ Widget listNoDeal(BuildContext context) {
         ),
         SizedBox(height: 10,),
         Text(
-          "Aún no hay artículos que buscan",
+          "Aún no hay artículos a la venta",
           style: TextStyle(
             fontSize: 18,
             color: Colors.black87
@@ -397,7 +399,7 @@ Widget listNoDeal(BuildContext context) {
   );
 }
 
-Widget listTransactions(BuildContext context, List<InSearchOfEntity> status, ScrollController scrollController, String user) {
+Widget listTransactions(BuildContext context, List<SellEntity> status, ScrollController scrollController, String user) {
   return RawScrollbar(
     controller: scrollController,
     thumbColor: Colors.black12,
@@ -421,22 +423,22 @@ Widget listTransactions(BuildContext context, List<InSearchOfEntity> status, Scr
             Navigator.of(context).push(
               CupertinoSheetRoute<void>(
                 scrollableBuilder: (BuildContext context, ScrollController controller) {
-                  WidgetBuilder widgetBuilder = (BuildContext context) => InSearchOfDetail(
-                    isoEntity: status[index]
+                  WidgetBuilder widgetBuilder = (BuildContext context) => SellDetail(
+                    sellEntity: status[index]
                   );
                   return widgetBuilder(context);
                 },
               ),
             );
           },
-          child: isoTile(status, index, user, context),
+          child: sellTile(status, index, user, context),
         );
       },
     ),
   );
 }
 
-Widget isoTile(List<InSearchOfEntity> status, int index, String user, context) {
+Widget sellTile(List<SellEntity> status, int index, String user, context) {
   return SizedBox(
     width: MediaQuery.sizeOf(context).width * 0.45,
     height: MediaQuery.sizeOf(context).height * 0.4,
@@ -486,7 +488,7 @@ Widget isoTile(List<InSearchOfEntity> status, int index, String user, context) {
                         ],
                       ),
                       child: Text(
-                        "Se busca",
+                        "Se vende",
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: Colors.black87,
@@ -537,7 +539,7 @@ Widget isoTile(List<InSearchOfEntity> status, int index, String user, context) {
                   const SizedBox(height: 4),
                   Center(
                     child: Text(
-                      user = '${status[index].buyerDisplayName}',
+                      user = '${status[index].sellerDisplayName}',
                       style: const TextStyle(
                         color: Colors.black54,
                         fontSize: 9,
@@ -549,8 +551,7 @@ Widget isoTile(List<InSearchOfEntity> status, int index, String user, context) {
                   const SizedBox(height: 4),
                   Center(
                     child: Text(
-                      'Recompensa\n \$${status[index].reward! == '????' ? status[index].reward! : 
-                      (double.parse(status[index].reward!))
+                      '\$${(double.parse(status[index].price!))
                         .truncateToDouble()
                         .toStringAsFixed(2)
                         .replaceAllMapped(RegExp(r'(\d{1,2})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]},')} ',

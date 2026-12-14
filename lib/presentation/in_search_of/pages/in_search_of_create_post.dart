@@ -14,8 +14,7 @@ import 'package:paklan/presentation/transactions/bloc/deal_type_selection_cubit.
 import 'package:paklan/common/bloc/photo_selection/photo_selection_cubit.dart';
 import 'package:paklan/common/bloc/photo_selection/photo_selection_state.dart';
 import 'package:paklan/presentation/transactions/bloc/user_type_selection_cubit.dart';
-import 'package:paklan/presentation/transactions/pages/transaction_success_wo_confirmation.dart';
-
+import 'package:paklan/presentation/transactions/pages/transaction_success_post.dart';
 
 
 // ignore: must_be_immutable
@@ -56,7 +55,7 @@ class InSearchOfCreatePost extends StatelessWidget {
                 ScaffoldMessenger.of(context).showSnackBar(snackbar);
               }
           if (state is ButtonSuccessState){
-            AppNavigator.pushAndRemove(context, TransactionSuccessWoConfirmation());
+            AppNavigator.pushAndRemove(context, TransactionSuccessPost());
           }
         },
         ),
@@ -508,7 +507,7 @@ class InSearchOfCreatePost extends StatelessWidget {
                 context.read<ButtonStateCubit>().execute(
                   usecase: CreateIsoPostUseCase(),
                   params: InSearchOfModel(
-                    buyerId: null,
+                    buyerId: userId,
                     buyerDisplayName: userFirstName,
                     status: "En busca",
                     name: _nameCon.text,

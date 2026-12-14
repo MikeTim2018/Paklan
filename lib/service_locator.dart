@@ -1,4 +1,19 @@
 import 'package:get_it/get_it.dart';
+import 'package:paklan/domain/transactions/usecases/get_trade_transaction.dart';
+import 'package:paklan/data/notifications/repository/notification_repository_impl.dart';
+import 'package:paklan/data/notifications/source/notification_service.dart';
+import 'package:paklan/domain/notifications/repository/notification_repository.dart';
+import 'package:paklan/domain/notifications/usecases/notification_usecases.dart';
+import 'package:paklan/data/sell/repository/sell_impl.dart';
+import 'package:paklan/data/exchange/repository/exchange_impl.dart';
+import 'package:paklan/data/exchange/source/exchange_service.dart';
+import 'package:paklan/domain/exchange/repository/exchange_repository.dart';
+import 'package:paklan/domain/exchange/usecases/create_exchange_post.dart';
+import 'package:paklan/domain/exchange/usecases/get_exchange_post.dart';
+import 'package:paklan/domain/exchange/usecases/get_exchange_posts.dart';
+import 'package:paklan/domain/exchange/usecases/search_exchange_posts.dart';
+import 'package:paklan/data/sell/source/sell_service.dart';
+import 'package:paklan/domain/sell/repository/sell_repository.dart';
 import 'package:paklan/data/auth/repository/auth_repository_impl.dart';
 import 'package:paklan/data/auth/source/auth_firebase_service.dart';
 import 'package:paklan/data/common/repository/common_repository_impl.dart';
@@ -40,6 +55,10 @@ import 'package:paklan/domain/payments/repository/payment.dart';
 import 'package:paklan/domain/payments/usecases/payment_onboarding_usecase.dart';
 import 'package:paklan/domain/profile/repository/profile.dart';
 import 'package:paklan/domain/profile/usecases/upload_profile_picture.dart';
+import 'package:paklan/domain/sell/usecases/create_sell_post.dart';
+import 'package:paklan/domain/sell/usecases/get_sell_post.dart';
+import 'package:paklan/domain/sell/usecases/get_sell_posts.dart';
+import 'package:paklan/domain/sell/usecases/search_sell_posts.dart';
 import 'package:paklan/domain/transactions/repository/transaction.dart';
 import 'package:paklan/domain/transactions/usecases/create_clabe.dart';
 import 'package:paklan/domain/transactions/usecases/delete_clabe.dart';
@@ -49,6 +68,7 @@ import 'package:paklan/domain/transactions/usecases/update_deal.dart';
 import 'package:paklan/domain/transactions/usecases/create_transaction.dart';
 import 'package:paklan/domain/transactions/usecases/get_transaction.dart';
 import 'package:paklan/domain/transactions/usecases/get_transactions.dart';
+import 'package:paklan/domain/transactions/usecases/get_trade_transactions.dart';
 import 'package:paklan/domain/transactions/usecases/get_users_by_search.dart';
 
 final sl = GetIt.instance;
@@ -74,6 +94,12 @@ Future<void> initializeDependencies() async {
   sl.registerSingleton<CommonService>(
     CommonServiceImpl()
     );
+  sl.registerSingleton<SellService>(
+    SellServiceImpl()
+    );
+  sl.registerSingleton<ExchangeService>(
+    ExchangeServiceImpl()
+    );
   //Repositories
 
   sl.registerSingleton<AuthRepository>(
@@ -96,9 +122,39 @@ Future<void> initializeDependencies() async {
   sl.registerSingleton<CommonRepository>(
   CommonRepositoryImpl()
   );
+  sl.registerSingleton<SellRepository>(
+  SellRepositoryImpl()
+  );
+  sl.registerSingleton<ExchangeRepository>(
+  ExchangeRepositoryImpl()
+  );
   //Usecases
   sl.registerSingleton<PaymentOnboardingUsecase>(
     PaymentOnboardingUsecase()
+  );
+  sl.registerSingleton<SearchSellPostsUseCase>(
+    SearchSellPostsUseCase()
+  );
+  sl.registerSingleton<GetSellPostsUseCase>(
+    GetSellPostsUseCase()
+  );
+  sl.registerSingleton<CreateSellPostUseCase>(
+    CreateSellPostUseCase()
+  );
+  sl.registerSingleton<GetSellPostUseCase>(
+    GetSellPostUseCase()
+  );
+  sl.registerSingleton<SearchExchangePostsUseCase>(
+    SearchExchangePostsUseCase()
+  );
+  sl.registerSingleton<GetExchangePostsUseCase>(
+    GetExchangePostsUseCase()
+  );
+  sl.registerSingleton<CreateExchangePostUseCase>(
+    CreateExchangePostUseCase()
+  );
+  sl.registerSingleton<GetExchangePostUseCase>(
+    GetExchangePostUseCase()
   );
   sl.registerSingleton<SearchIsoPostsUseCase>(
     SearchIsoPostsUseCase()
@@ -180,6 +236,16 @@ Future<void> initializeDependencies() async {
 sl.registerSingleton<GetTransactionsUseCase>(
   GetTransactionsUseCase()
 );
+sl.registerSingleton<GetTradeTransactionsUseCase>(
+  GetTradeTransactionsUseCase()
+);
+sl.registerSingleton<NotificationService>(NotificationServiceImpl());
+sl.registerSingleton<NotificationRepository>(NotificationRepositoryImpl());
+sl.registerSingleton<GetTradeTransactionUseCase>(GetTradeTransactionUseCase());
+sl.registerSingleton<GetNotificationsUseCase>(GetNotificationsUseCase());
+sl.registerSingleton<MarkNotificationReadUseCase>(MarkNotificationReadUseCase());
+sl.registerSingleton<MarkAllNotificationsReadUseCase>(MarkAllNotificationsReadUseCase());
+sl.registerSingleton<GetDeepLinkTargetUseCase>(GetDeepLinkTargetUseCase());
 
 sl.registerSingleton<GetUsersBySearchUseCase>(
   GetUsersBySearchUseCase()

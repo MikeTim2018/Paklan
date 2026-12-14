@@ -72,6 +72,18 @@ class _InSearchOfDetailState extends State<InSearchOfDetail> {
     super.dispose();
   }
 
+  void _showSnack(BuildContext context, String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: const TextStyle(color: Colors.white70)),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: Colors.black87,
+        showCloseIcon: true,
+        closeIconColor: Colors.white70,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
       return CupertinoPageScaffold(
@@ -544,7 +556,7 @@ class _InSearchOfDetailState extends State<InSearchOfDetail> {
                           Text(
                               "Recompensa: \$$transactionAmount",
                               textAlign: TextAlign.start,
-                              style: TextStyle(fontSize: 18,),
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                               ),
                                               ],
                                             ),
@@ -552,6 +564,10 @@ class _InSearchOfDetailState extends State<InSearchOfDetail> {
                                             BasicAppButton(
                             width: MediaQuery.sizeOf(context).width*0.85,
                             onPressed: (){
+                              if (user.userId == isoEntity.buyerId) {
+                                _showSnack(context, "No puedes comprar tu propia publicación");
+                                return;
+                              }
                               AppNavigator.push(context, InSearchOfSendDeal(userEntity: buyerEntity, isoEntity: isoEntity));
                             },
                             title: "Mandar trato"

@@ -1,0 +1,484 @@
+rules_version = '3';
+
+// Cloud Functions use the Admin SDK and bypass these rules. Everything that
+// moves money or changes admin/payment state is therefore written only by
+// functions: "Depositado", "Liberar", "Completado", paymentTransactions,
+// admins, adminAuditLog, blocked, Stripe ids, etc.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------- helpers
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function me() {
+      return request.auth.uid;
+    }
+
+    // Statuses that only functions/admins can set. Once a deal reaches one of
+    // them users can no longer change it (no cancelling a paid deal, etc.).
+    function paidStatus(s) {
+      return s in ['Depositado', 'Liberar', 'Completado'];
+    }
+
+    function clientStatus(s) {
+      return s in ['Enviado', 'En trato', 'Aceptado', 'Cancelado'];
+    }
+
+    function docPath(col, id) {
+      return /databases/$(database)/documents/$(col)/$(id);
+    }
+
+    function dealStatusPath(dealId, statusId) {
+      return /databases/$(database)/documents/transactions/$(dealId)/status/$(statusId);
+    }
+
+    // ------------------------------------------------------------------ users
+    // Profiles are readable by any signed-in user (counterparty profiles).
+    // Clients may only touch a small set of their own fields. blocked, Stripe
+    // ids and notificationNumber (other than reset to 0) are function-only.
+    match /users/{userId} {
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && me() == userId
+        && request.resource.data.keys().hasOnly(
+            ['displayName', 'email', 'userId', 'photoLink', 'createdAt'])
+        && request.resource.data.userId == userId;
+
+      allow update: if signedIn()
+        && me() == userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+            ['photoLink', 'active', 'lastActive', 'tokens', 'CLABEs', 'notificationNumber'])
+        && (!('notificationNumber' in request.resource.data.diff(resource.data).affectedKeys())
+            || request.resource.data.notificationNumber == 0)
+        && (!('tokens' in request.resource.data.diff(resource.data).affectedKeys())
+            || request.resource.data.tokens is list)
+        && (!('CLABEs' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.CLABEs is list && request.resource.data.CLABEs.size() <= 10));
+
+      allow delete: if false;
+    }
+
+    // Written only by functions.
+    match /sellers/{id} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    match /buyers/{id} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    match /sellerStats/{id} {
+      allow read, write: if false;
+    }
+
+    // Signup page reads it before the user is signed in.
+    match /ages/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // ------------------------------------------------------------------ admin
+    // Role checks and all admin actions go through callable functions.
+    match /admins/{id} {
+      allow read, write: if false;
+    }
+    match /adminAuditLog/{id} {
+      allow read, write: if false;
+    }
+    match /connectedAccounts/{id} {
+      allow read, write: if false;
+    }
+    match /paymentMethods/{id} {
+      allow read, write: if false;
+    }
+    match /webhookEvents/{id} {
+      allow read, write: if false;
+    }
+
+    // --------------------------------------------------------------- payments
+    // Created and updated only by functions (Stripe). Users can read their own.
+    match /paymentTransactions/{id} {
+      allow read: if signedIn()
+        && (resource.data.buyerId == me() || resource.data.sellerId == me());
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------- notifications
+    match /notifications/{id} {
+      allow read: if signedIn() && resource.data.userId == me();
+      allow update: if signedIn()
+        && resource.data.userId == me()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read == true;
+      allow create, delete: if false;
+    }
+
+    // ------------------------------------------------------------------ deals
+    match /transactions/{tid} {
+
+      function isMember(deal) {
+        return signedIn()
+          && (deal.members.buyerId == me() || deal.members.sellerId == me());
+      }
+
+      function feeOk(d) {
+        let amount = float(d.amount);
+        return amount > 0
+          && (amount < 220
+              ? float(d.fee) == 30
+              : float(d.fee) == math.floor(amount * 0.07));
+      }
+
+      allow read: if isMember(resource.data);
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['name', 'amount', 'fee', 'status', 'images', 'dealDetails', 'typeOfProduct',
+             'typeOfDeal', 'members', 'isoId', 'sellId', 'createdBy'])
+        && request.resource.data.createdBy == me()
+        && request.resource.data.status in ['Enviado', 'En trato']
+        && request.resource.data.members.sellerId is string
+        && request.resource.data.members.buyerId is string
+        && request.resource.data.members.sellerId != request.resource.data.members.buyerId
+        && isMember(request.resource.data)
+        && feeOk(request.resource.data);
+
+      // Users can only move the deal through Enviado/En trato/Aceptado/Cancelado,
+      // and the pointer must reference a status doc with the same status.
+      allow update: if isMember(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+            ['status', 'statusId', 'transactionId'])
+        && (!('transactionId' in request.resource.data.diff(resource.data).affectedKeys())
+            || (!('transactionId' in resource.data) && request.resource.data.transactionId == tid))
+        && (request.resource.data.status == resource.data.status
+            || (clientStatus(request.resource.data.status)
+                && !paidStatus(resource.data.status)
+                && resource.data.status != 'Cancelado'))
+        && (!('statusId' in request.resource.data.diff(resource.data).affectedKeys())
+            || (exists(dealStatusPath(tid, request.resource.data.statusId))
+                && get(dealStatusPath(tid, request.resource.data.statusId)).data.status
+                    == request.resource.data.status));
+
+      allow delete: if false;
+
+      // Status history. Users append entries; they can never forge payment
+      // state, the other party's confirmation, or move a paid deal.
+      match /status/{sid} {
+
+        function deal() {
+          return get(docPath('transactions', tid)).data;
+        }
+
+        function isInitial() {
+          return deal().get('statusId', null) == null;
+        }
+
+        function prevStatus() {
+          return get(dealStatusPath(tid, deal().statusId)).data;
+        }
+
+        function statusOk(d) {
+          return d.status == deal().status
+            || (clientStatus(d.status)
+                && !paidStatus(deal().status)
+                && deal().status != 'Cancelado');
+        }
+
+        function paymentFlagsOk(d) {
+          return d.paymentTransferred == paidStatus(deal().status)
+            && d.paymentDone == (deal().status == 'Completado')
+            && d.reimbursementDone == false
+            && d.cancelled == (d.status == 'Cancelado');
+        }
+
+        // The creator may only confirm their own side; the single exception is
+        // buying straight from a SellPost owned by the seller.
+        function initialConfirmationsOk(d) {
+          return (me() == d.buyerId ? d.sellerConfirmation == false : d.buyerConfirmation == false)
+            || (me() == d.buyerId
+                && d.buyerConfirmation == true
+                && d.sellerConfirmation == true
+                && deal().get('sellId', null) != null
+                && get(docPath('SellPosts', deal().sellId)).data.sellerId == d.sellerId);
+        }
+
+        function laterConfirmationsOk(d) {
+          return me() == d.buyerId
+            ? d.sellerConfirmation == prevStatus().get('sellerConfirmation', false)
+            : d.buyerConfirmation == prevStatus().get('buyerConfirmation', false);
+        }
+
+        // Ratings are only possible once completed, and each side can only
+        // rate the other.
+        function ratingsOk(d) {
+          return (d.get('sellerRating', null) == null
+                  || (me() == d.buyerId && deal().status == 'Completado'
+                      && d.sellerRating is number && d.sellerRating >= 0 && d.sellerRating <= 5))
+            && (d.get('buyerRating', null) == null
+                  || (me() == d.sellerId && deal().status == 'Completado'
+                      && d.buyerRating is number && d.buyerRating >= 0 && d.buyerRating <= 5));
+        }
+
+        allow read: if isMember(deal());
+
+        allow create: if isMember(deal())
+          && request.resource.data.keys().hasOnly(
+              ['transactionId', 'buyerConfirmation', 'sellerConfirmation', 'details', 'status',
+               'sellerId', 'buyerId', 'cancelled', 'reimbursementDone', 'paymentDone',
+               'paymentTransferred', 'cancelledBy', 'cancelMessage', 'previousStateId',
+               'completedRatingMessageForSeller', 'sellerRating',
+               'completedRatingMessageForBuyer', 'buyerRating'])
+          && request.resource.data.transactionId == tid
+          && request.resource.data.buyerId == deal().members.buyerId
+          && request.resource.data.sellerId == deal().members.sellerId
+          && request.resource.data.get('cancelledBy', null) in [null, me()]
+          && statusOk(request.resource.data)
+          && paymentFlagsOk(request.resource.data)
+          && ratingsOk(request.resource.data)
+          && (isInitial()
+              ? initialConfirmationsOk(request.resource.data)
+              : laterConfirmationsOk(request.resource.data));
+
+        // Only the app's follow-up write that stores the doc's own id.
+        allow update: if isMember(deal())
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['statusId'])
+          && !('statusId' in resource.data)
+          && request.resource.data.statusId == sid;
+
+        allow delete: if false;
+      }
+    }
+
+    // ----------------------------------------------------------------- trades
+    match /TransactionTrade/{id} {
+
+      function isTrader(t) {
+        return signedIn() && (t.traderAId == me() || t.traderBId == me());
+      }
+
+      allow read: if isTrader(resource.data);
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['name', 'status', 'details', 'traderAId', 'traderADisplayName', 'traderBId',
+             'traderBDisplayName', 'traderAConfirmation', 'traderBConfirmation', 'itemsWanted',
+             'itemsReceiving', 'productOffered', 'money', 'imageUrls', 'exchangeId',
+             'traderASent', 'traderBSent', 'createdDate'])
+        && isTrader(request.resource.data)
+        && request.resource.data.traderAId != request.resource.data.traderBId
+        && request.resource.data.status == 'Enviado'
+        && request.resource.data.traderASent == false
+        && request.resource.data.traderBSent == false
+        && (me() == request.resource.data.traderAId
+            ? request.resource.data.traderBConfirmation == false
+            : request.resource.data.traderAConfirmation == false)
+        && request.resource.data.createdDate == request.time;
+
+      // Each trader can only change their own confirmation / sent flag (to
+      // true), and "Aceptado" / "Productos enviados" need both sides.
+      allow update: if isTrader(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+            ['traderAConfirmation', 'traderBConfirmation', 'traderASent', 'traderBSent',
+             'status', 'updatedDate', 'transactionId'])
+        && (!('traderAConfirmation' in request.resource.data.diff(resource.data).affectedKeys())
+            || (me() == resource.data.traderAId && request.resource.data.traderAConfirmation == true))
+        && (!('traderBConfirmation' in request.resource.data.diff(resource.data).affectedKeys())
+            || (me() == resource.data.traderBId && request.resource.data.traderBConfirmation == true))
+        && (!('traderASent' in request.resource.data.diff(resource.data).affectedKeys())
+            || (me() == resource.data.traderAId && request.resource.data.traderASent == true))
+        && (!('traderBSent' in request.resource.data.diff(resource.data).affectedKeys())
+            || (me() == resource.data.traderBId && request.resource.data.traderBSent == true))
+        && (!('transactionId' in request.resource.data.diff(resource.data).affectedKeys())
+            || (!('transactionId' in resource.data) && request.resource.data.transactionId == id))
+        && (!('updatedDate' in request.resource.data.diff(resource.data).affectedKeys())
+            || request.resource.data.updatedDate == request.time)
+        && (request.resource.data.status == resource.data.status
+            || (resource.data.status in ['Enviado', 'Aceptado']
+                && ((request.resource.data.status == 'Cancelado')
+                    || (request.resource.data.status == 'Aceptado'
+                        && request.resource.data.traderAConfirmation == true
+                        && request.resource.data.traderBConfirmation == true)
+                    || (request.resource.data.status == 'Productos enviados'
+                        && request.resource.data.traderASent == true
+                        && request.resource.data.traderBSent == true))));
+
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------ posts
+    // Public feed for signed-in users. Only the owner creates; the single
+    // non-owner write is flagging a SellPost "En trato" when a deal starts.
+    match /SellPosts/{id} {
+      function owner(p) {
+        return p.sellerId == me();
+      }
+
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['name', 'price', 'status', 'imageUrls', 'dealDetails', 'details', 'typeOfProduct',
+             'sellerDisplayName', 'sellerId', 'typeOfDeal', 'expirationDate'])
+        && owner(request.resource.data)
+        && request.resource.data.status == 'Venta';
+
+      allow update: if signedIn()
+        && (
+          (owner(resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+                ['transactionId', 'statusId', 'chatId']))
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+            && request.resource.data.status == 'En trato'
+            && resource.data.status in ['Venta', 'En proceso'])
+        );
+
+      allow delete: if false;
+
+      match /status/{sid} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && get(docPath('SellPosts', id)).data.sellerId == me();
+        allow update: if signedIn()
+          && (
+            (get(docPath('SellPosts', id)).data.sellerId == me()
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['statusId']))
+            || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'details'])
+              && request.resource.data.status == 'En trato')
+          );
+        allow delete: if false;
+      }
+    }
+
+    match /ExchangePosts/{id} {
+      function owner(p) {
+        return p.sellerId == me();
+      }
+
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['name', 'exchangeProducts', 'status', 'imageUrls', 'dealDetails', 'details',
+             'typeOfProduct', 'sellerDisplayName', 'sellerId', 'typeOfDeal', 'expirationDate'])
+        && owner(request.resource.data)
+        && request.resource.data.status == 'Trueque';
+
+      allow update: if signedIn()
+        && owner(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+            ['transactionId', 'statusId', 'chatId']);
+
+      allow delete: if false;
+
+      match /status/{sid} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && get(docPath('ExchangePosts', id)).data.sellerId == me();
+        allow update: if signedIn()
+          && get(docPath('ExchangePosts', id)).data.sellerId == me()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['statusId']);
+        allow delete: if false;
+      }
+    }
+
+    match /ISOPosts/{id} {
+      function owner(p) {
+        return p.buyerId == me();
+      }
+
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['name', 'reward', 'status', 'imageUrls', 'dealDetails', 'details', 'typeOfProduct',
+             'buyerDisplayName', 'buyerId', 'typeOfDeal', 'expirationDate'])
+        && owner(request.resource.data)
+        && request.resource.data.status == 'En busca';
+
+      allow update: if signedIn()
+        && owner(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+            ['transactionId', 'statusId', 'chatId']);
+
+      allow delete: if false;
+
+      match /status/{sid} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && get(docPath('ISOPosts', id)).data.buyerId == me();
+        allow update: if signedIn()
+          && get(docPath('ISOPosts', id)).data.buyerId == me()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['statusId']);
+        allow delete: if false;
+      }
+    }
+
+    // ------------------------------------------------------------------ chats
+    // A post chat (has transactionId) is a shared thread: any signed-in user
+    // can read it and join by sending a message. Chats without transactionId
+    // are private to their members.
+    match /chats/{chatId} {
+
+      function canSee(chat) {
+        return signedIn()
+          && (chat.get('transactionId', null) != null || me() in chat.members);
+      }
+
+      allow read: if canSee(resource.data);
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+            ['lastReadTime', 'lastSenderId', 'messageId', 'members', 'lastMessage',
+             'lastMessageTime', 'createdDate', 'transactionId', 'chatId'])
+        && request.resource.data.members is list
+        && me() in request.resource.data.members
+        && request.resource.data.members.size() <= 2;
+
+      allow update: if signedIn()
+        && canSee(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+            ['lastReadTime', 'lastSenderId', 'messageId', 'members', 'lastMessage',
+             'lastMessageTime', 'chatId'])
+        && (!('lastSenderId' in request.resource.data.diff(resource.data).affectedKeys())
+            || request.resource.data.lastSenderId == me())
+        && (!('members' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.members.toSet().hasAll(resource.data.members.toSet())
+                && request.resource.data.members.toSet().difference(resource.data.members.toSet()).hasOnly([me()])));
+
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        function chat() {
+          return get(docPath('chats', chatId)).data;
+        }
+
+        allow read: if canSee(chat());
+
+        allow create: if canSee(chat())
+          && request.resource.data.keys().hasOnly(
+              ['message', 'chatId', 'senderId', 'senderName', 'createdTime', 'messageId'])
+          && request.resource.data.senderId == me()
+          && request.resource.data.chatId == chatId
+          && request.resource.data.message is string
+          && request.resource.data.message.size() <= 2000
+          && request.resource.data.createdTime == request.time;
+
+        // The app writes the message id back right after creating it.
+        allow update: if signedIn()
+          && resource.data.senderId == me()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['messageId'])
+          && request.resource.data.messageId == messageId;
+
+        allow delete: if false;
+      }
+    }
+
+    // Anything not listed above is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

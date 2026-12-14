@@ -1,5 +1,6 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_stripe/flutter_stripe.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:paklan/common/bloc/app_lifecycle/app_lifecycle_cubit.dart';
@@ -16,6 +17,12 @@ void main() async{
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform
   );
+  const stripeKey = String.fromEnvironment('STRIPE_PUBLISHABLE_KEY');
+  if (stripeKey.isNotEmpty) {
+    Stripe.publishableKey = stripeKey;
+    Stripe.merchantIdentifier = 'merchant.com.paklan';
+    await Stripe.instance.applySettings();
+  }
   await FirebaseMsgApi.instance.initialize();
   await GoogleSignIn.instance.initialize();
   await initializeDependencies();

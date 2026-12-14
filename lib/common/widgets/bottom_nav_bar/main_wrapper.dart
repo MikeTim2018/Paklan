@@ -1,4 +1,5 @@
 
+import 'package:paklan/presentation/home/pages/menu_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:paklan/common/bloc/app_lifecycle/app_lifecycle_cubit.dart';
@@ -9,6 +10,7 @@ import 'package:paklan/core/configs/theme/app_colors.dart';
 import 'package:paklan/presentation/home/pages/settings.dart' as home_settings;
 import 'package:paklan/presentation/in_search_of/pages/in_search_of_home.dart';
 import 'package:paklan/presentation/sell/pages/sell_home.dart';
+import 'package:paklan/presentation/exchange/pages/exchange_home.dart';
 import 'package:paklan/presentation/transactions/pages/transaction_home.dart';
 import 'package:paklan/presentation/transactions/pages/transaction_search.dart';
 
@@ -66,7 +68,8 @@ class _MainWrapperState extends State<MainWrapper> with WidgetsBindingObserver {
   TransactionHome(),
   InSearchOfHome(),
   SellHome(),
-  home_settings.Settings(),
+  ExchangeHome(),
+  const MenuPage(),
 ];
 
   /// on Page Changed
@@ -131,7 +134,7 @@ class _MainWrapperState extends State<MainWrapper> with WidgetsBindingObserver {
                 _bottomAppBarItem(
                   context,
                   defaultIcon: Icons.menu,
-                  page: 3,
+                  page: 4,
                   label: "Menu",
                   filledIcon: Icons.menu_outlined,
                 ),

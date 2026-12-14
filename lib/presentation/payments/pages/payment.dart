@@ -1,103 +1,131 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:paklan/common/bloc/button/button_state.dart';
-import 'package:paklan/common/bloc/button/button_state_cubit.dart';
 import 'package:paklan/common/widgets/appbar/app_bar.dart';
-import 'package:paklan/common/widgets/button/basic_reactive_button.dart';
-import 'package:paklan/domain/auth/entity/user.dart';
-import 'package:paklan/domain/payments/usecases/payment_onboarding_usecase.dart';
 import 'package:paklan/domain/transactions/entity/status.dart';
 import 'package:paklan/domain/transactions/entity/transaction.dart';
-import 'package:paklan/presentation/home/bloc/user_info_display_cubit.dart';
-import 'package:paklan/presentation/home/bloc/user_info_display_state.dart';
+import 'package:paklan/presentation/payments/pages/stripe_service.dart';
 
-
-class Payment extends StatelessWidget {
+class Payment extends StatefulWidget {
   final TransactionEntity transaction;
   final StatusEntity status;
   const Payment({super.key, required this.transaction, required this.status});
 
   @override
+  State<Payment> createState() => _PaymentState();
+}
+
+class _PaymentState extends State<Payment> {
+  final StripeService _stripeService = StripeService();
+  bool _processing = false;
+  String? _error;
+
+  double get _amount => double.tryParse(widget.transaction.amount ?? '') ?? 0;
+  double get _fee => double.tryParse(widget.transaction.fee ?? '') ?? 0;
+
+  String _money(double value) => '\$${value.toStringAsFixed(2)} mxn';
+
+  Future<void> _pay() async {
+    setState(() {
+      _processing = true;
+      _error = null;
+    });
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    try {
+      await _stripeService.payDeal(widget.transaction.transactionId!);
+      messenger.showSnackBar(const SnackBar(
+        content: Text('¡Pago realizado! El trato quedó completado.'),
+        behavior: SnackBarBehavior.floating,
+      ));
+      navigator.pop();
+    } on StripePaymentException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _processing = false;
+        _error = e.cancelled ? null : e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _processing = false;
+        _error = 'Ocurrió un error inesperado, intenta de nuevo.';
+      });
+    }
+  }
+
+  Widget _row(String label, String value, {bool bold = false}) {
+    final style = TextStyle(fontSize: bold ? 18 : 15, fontWeight: bold ? FontWeight.bold : FontWeight.normal);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [Text(label, style: style), Text(value, style: style)],
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    UserEntity ? userInfo;
-    return BlocProvider(
-      create: (context) => ButtonStateCubit(),
-      child: CupertinoPageScaffold(
-        navigationBar: const CupertinoNavigationBar(middle: Icon(Icons.horizontal_rule, size: 45,),),
-        resizeToAvoidBottomInset: true,
-        child: BlocListener<UserInfoDisplayCubit, UserInfoDisplayState>(
-          listener: (BuildContext context, UserInfoDisplayState state) { 
-            if (state is UserInfoLoaded) {
-              userInfo = state.user;
-            }
-          },
-          child: Scaffold(
-              appBar: BasicAppbar(
-                  hideBack: true,
-                  title: 
-                      Text("Detalle del monto"),
+    return CupertinoPageScaffold(
+      navigationBar: const CupertinoNavigationBar(middle: Icon(Icons.horizontal_rule, size: 45)),
+      child: Scaffold(
+        appBar: BasicAppbar(hideBack: true, title: const Text('Detalle del monto')),
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(widget.transaction.name ?? '',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              Text('Vendedor: ${widget.transaction.sellerDisplayName ?? ''}',
+                  textAlign: TextAlign.center, style: const TextStyle(color: Colors.black54)),
+              const SizedBox(height: 20),
+              _row('Monto acordado', _money(_amount)),
+              _row('Comisión', _money(_fee)),
+              const Divider(color: Colors.white38),
+              _row('Total a pagar', _money(_amount + _fee), bold: true),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.blue.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-              body: SingleChildScrollView(
-                child: BlocListener<ButtonStateCubit, ButtonState>(listener: (context, state) => state is ButtonSuccessState? Navigator.pop(context) : null,
-                  child: Column(
+                child: const Row(
                   children: [
-                    ExpansionTile(
-                      initiallyExpanded: true,
-                         title: Center(child: const Text(
-                           'Total a pagar',
-                           style: TextStyle(
-                             fontSize: 23
-                           ),
-                           )
-                           ),
-                         children: <Widget>[
-                          Row(
-                            children: [
-                              Text("Monto Acordado: "),
-                              SizedBox(width: 10,),
-                              Text("\$${transaction.amount} mnx")
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Text("Comisión: "),
-                              SizedBox(width: 59,),
-                              Text("\$${transaction.fee} mnx")
-                            ],
-                          ),
-                            Divider(color: Colors.white38,),
-                          
-                          Row(
-                            children: [
-                              Text("Total: "),
-                              SizedBox(width: 89,),
-                              Text("\$${(double.parse(transaction.fee!) + double.parse(transaction.amount!)).truncateToDouble().toStringAsFixed(2)} mnx")
-                            ],
-                          ),
-                           ],
-                       ),
-                       SizedBox(height: 30,),
-                       Builder(
-                         builder: (context) {
-                           return Padding(
-                             padding: const EdgeInsets.all(8.0),
-                             child: BasicReactiveButton(           
-                                                title: "Pagar",
-                                                onPressed: (){
-                                                  context.read<ButtonStateCubit>().execute(
-                                                  usecase: PaymentOnboardingUsecase(),
-                                                  params: userInfo!.email
-                                                  );
-                                                }
-                                                ),
-                           );
-                         }
-                       )
+                    Icon(Icons.lock_outline, size: 20),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Pago seguro con Stripe. Paklan recibe tu pago y lo mantiene seguro hasta que tu producto se valide para al final transferirle al vendedor.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
                   ],
-                              ),
                 ),
-            ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(_error!, style: const TextStyle(color: Colors.redAccent)),
+                ),
+              ],
+              const SizedBox(height: 24),
+              ElevatedButton(
+                onPressed: _processing ? null : _pay,
+                style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                child: _processing
+                    ? const SizedBox(height: 22, width: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Text('Pagar ${_money(_amount + _fee)}', style: TextStyle(color: Colors.white),),
+              ),
+            ],
           ),
         ),
       ),

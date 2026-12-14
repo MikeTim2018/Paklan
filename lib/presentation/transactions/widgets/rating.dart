@@ -47,7 +47,7 @@ class Rating extends StatelessWidget {
                          Padding(
                            padding: const EdgeInsets.all(12.0),
                            child: Text(
-                            "Antes de liberar los fondos al vendedor y finalizar el trato tómate un tiempo para calificar como estuvo el trato, si hubo comunicación constante, si fué lo que esperabas, etc.",
+                            "Tómate un tiempo para calificar cómo estuvo el trato, si hubo comunicación constante, si fué lo que esperabas, etc.",
                             style: TextStyle(fontSize: 17, fontStyle: FontStyle.italic),
                             ),
                          ),
@@ -159,20 +159,20 @@ class Rating extends StatelessWidget {
                                    padding: const EdgeInsets.all(8.0),
                                    child: CustomReactiveButton(
                                                       color: Colors.blue,           
-                                                      title: "Completar liberación",
+                                                      title: "Enviar calificación",
                                                       onPressed: (){
                                                         if (_multiCon.getSelectedItems().isNotEmpty){
                                                         context.read<ButtonStateCubit>().execute(
                                             usecase: UpdateDealUseCase(),
                                             params: StatusModel(
-                                                status: "Completado", 
-                                                details: "Trato Completado, el monto pagado fué liberado exitosamente al vendedor", 
+                                                status: status.status, 
+                                                details: "El comprador ha emitido una calificación al vendedor", 
                                                 buyerConfirmation: status.buyerConfirmation, 
                                                 sellerConfirmation: status.sellerConfirmation, 
                                                 transactionId: status.transactionId, 
                                                 buyerId: status.buyerId, 
                                                 sellerId: status.sellerId, 
-                                                paymentDone: true, 
+                                                paymentDone: status.paymentDone, 
                                                 paymentTransferred: status.paymentTransferred, 
                                                 reimbursementDone: status.reimbursementDone, 
                                                 cancelled: status.cancelled, 
