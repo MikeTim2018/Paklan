@@ -54,7 +54,7 @@ class _TaxDocumentHintState extends State<TaxDocumentHint> {
                   const SizedBox(width: 10),
                   const Expanded(
                     child: Text(
-                      'Recuerda subir tu constancia antes de cada trato para reducir el cobro de impuestos',
+                      'Recuerda subir tu constancia antes de hacer una venta para reducir el cobro de impuestos',
                       style: TextStyle(fontSize: 13, color: Colors.black87),
                     ),
                   ),

@@ -24,7 +24,11 @@ void main() async{
     await Stripe.instance.applySettings();
   }
   await FirebaseMsgApi.instance.initialize();
-  await GoogleSignIn.instance.initialize();
+  // Web OAuth client (client_type 3) from google-services.json; required on Android.
+  await GoogleSignIn.instance.initialize(
+    serverClientId:
+        '833776742151-gfjk0cke660cst4eda1bb6an4gr69k99.apps.googleusercontent.com',
+  );
   await initializeDependencies();
   runApp(const MyApp());
 }
