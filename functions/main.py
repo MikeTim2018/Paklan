@@ -530,6 +530,16 @@ def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot 
     def update_in_transaction(transaction_db, tx_ref, status_ref):
         tx_snapshot = tx_ref.get(transaction=transaction_db)
         tx_data = tx_snapshot.to_dict() if tx_snapshot.exists else {}
+
+        # Firestore transactions require every read to happen before any write
+        members = tx_data.get("members", {})
+        seller_ref = seller_snap = buyer_ref = buyer_snap = None
+        if seller_rating is not None and "sellerId" in members:
+            seller_ref = db.collection("sellers").document(members["sellerId"])
+            seller_snap = seller_ref.get(transaction=transaction_db)
+        if buyer_rating is not None and "buyerId" in members:
+            buyer_ref = db.collection("buyers").document(members["buyerId"])
+            buyer_snap = buyer_ref.get(transaction=transaction_db)
         
         # Verify if this specific status update was already calculated (Idempotency check)
         processed_ratings = tx_data.get("processedRatings", {})
@@ -558,14 +568,8 @@ def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot 
         })
         
         # --- 2. MULTI-ROLE SCORE AGGREGATION ---
-        members = tx_data.get("members", {})
-        
         # Aggregate Seller Stats
-        if seller_rating is not None and "sellerId" in members:
-            seller_id = members["sellerId"]
-            seller_ref = db.collection("sellers").document(seller_id)
-            seller_snap = seller_ref.get(transaction_db)
-            
+        if seller_snap is not None:
             s_data = seller_snap.to_dict() if seller_snap.exists else {}
             current_sum = s_data.get("totalRatingSum", 0)
             current_count = s_data.get("ratingCount", 0)
@@ -585,11 +589,7 @@ def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot 
             }, merge=True)
             
         # Aggregate Buyer Stats
-        if buyer_rating is not None and "buyerId" in members:
-            buyer_id = members["buyerId"]
-            buyer_ref = db.collection("buyers").document(buyer_id)
-            buyer_snap = buyer_ref.get(transaction_db)
-            
+        if buyer_snap is not None:
             b_data = buyer_snap.to_dict() if buyer_snap.exists else {}
             current_sum = b_data.get("totalRatingSum", 0)
             current_count = b_data.get("ratingCount", 0)
@@ -868,7 +868,7 @@ def create_connected_account(req: https_fn.CallableRequest) -> dict:
         "chargesEnabled": account.charges_enabled,
         "payoutsEnabled": account.payouts_enabled,
         "onboardingComplete": False,
-        "metadata": dict(account.metadata),
+        "metadata": {"firebaseUserId": uid},
         "createdAt": firestore.SERVER_TIMESTAMP,
         "updatedAt": firestore.SERVER_TIMESTAMP,
     })
@@ -880,6 +880,23 @@ def create_connected_account(req: https_fn.CallableRequest) -> dict:
     }, merge=True)
 
     return {"success": True, "accountId": account.id}
+
+
+@https_fn.on_request(max_instances=10, memory=256, region=REGION)
+def stripe_onboarding_redirect(req: https_fn.Request) -> https_fn.Response:
+    """HTTPS landing page for Stripe's return/refresh URLs; bounces back into the app."""
+    result = "refresh" if req.args.get("result") == "refresh" else "return"
+    target = f"myapp://stripe-onboarding?result={result}"
+    html = (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<meta http-equiv='refresh' content='0;url={target}'><title>Paklan</title></head>"
+        "<body style='font-family:sans-serif;text-align:center;padding-top:20vh'>"
+        "<h3>Volviendo a Paklan...</h3>"
+        f"<p><a href='{target}'>Abrir la app</a></p>"
+        f"<script>window.location.href='{target}';</script></body></html>"
+    )
+    return https_fn.Response(html, status=200, headers={"Content-Type": "text/html; charset=utf-8"})
 
 
 @https_fn.on_call(
@@ -1082,9 +1099,10 @@ def create_payment_intent(req: https_fn.CallableRequest) -> dict:
 #    (Paklan keeps the commission) and the server writes "Completado".
 # 3. When the buyer releases the payment (status "Completado", paymentDone=True)
 #    the seller's part is transferred to their connected account.
-# 4. If the deal is cancelled after being paid, the buyer is fully refunded.
+# 4. If the deal is cancelled after being paid, the buyer is refunded the agreed amount plus IVA (shipping and Paklan fee are kept).
 
 DEAL_CURRENCY = "mxn"
+IN_PERSON = "En persona"
 _PI_REUSABLE_STATUSES = ("requires_payment_method", "requires_confirmation", "requires_action")
 
 
@@ -1092,11 +1110,52 @@ def _to_cents(value) -> int:
     return int(round(float(value or 0) * 100))
 
 
-def _deal_amounts(deal: dict) -> tuple[int, int, int]:
-    """Returns (total charged to buyer, platform fee, seller amount) in cents."""
-    seller_amount = _to_cents(deal.get("amount"))
-    platform_fee = _to_cents(deal.get("fee"))
-    return seller_amount + platform_fee, platform_fee, seller_amount
+DEAL_SHIPPING_FEE = 130  # MXN, only for "Envío"
+DEAL_PAKLAN_RATE = 0.10  # Stripe fees included
+DEAL_IVA_RATE = 0.16
+DEAL_IVA_RATE_WITH_DOCUMENT = 0.08  # seller uploaded a valid constancia de situación fiscal
+
+
+def _seller_has_tax_document(seller_id) -> bool:
+    if not seller_id:
+        return False
+    docs = db.collection("users").document(seller_id).collection("document").limit(1).get()
+    return len(docs) > 0
+
+
+def _deal_fee_breakdown(deal: dict) -> dict:
+    """Fee charged to the buyer on top of the agreed amount (cents).
+
+    shipping (only "Envío") + IVA (16%, or 8% if the seller has a valid constancia)
+    + Paklan fee (10%, Stripe included).
+    """
+    amount = _to_cents(deal.get("amount"))
+    has_document = _seller_has_tax_document((deal.get("members") or {}).get("sellerId"))
+    iva_rate = DEAL_IVA_RATE_WITH_DOCUMENT if has_document else DEAL_IVA_RATE
+    shipping = 0 if deal.get("typeOfDeal") == IN_PERSON else DEAL_SHIPPING_FEE * 100
+    iva = round(amount * iva_rate)
+    paklan = round(amount * DEAL_PAKLAN_RATE)
+    return {
+        "shipping": shipping,
+        "iva": iva,
+        "paklan": paklan,
+        "total": shipping + iva + paklan,
+        "ivaRate": iva_rate,
+        "hasTaxDocument": has_document,
+    }
+
+
+def _store_deal_fee(deal_ref, breakdown: dict) -> None:
+    deal_ref.update({
+        "fee": f"{breakdown['total'] / 100:.2f}",
+        "feeBreakdown": {
+            "shipping": breakdown["shipping"] / 100,
+            "iva": breakdown["iva"] / 100,
+            "paklan": breakdown["paklan"] / 100,
+            "ivaRate": breakdown["ivaRate"],
+            "hasTaxDocument": breakdown["hasTaxDocument"],
+        },
+    })
 
 
 def _append_deal_status(deal_id: str, overrides: dict) -> None:
@@ -1153,9 +1212,12 @@ def _mark_deal_paid(payment_ref, payment_intent) -> None:
     current = deal_ref.collection("status").document(status_id).get().to_dict() if status_id else {}
     if (current or {}).get("paymentTransferred"):
         return
+    in_person = deal.get("typeOfDeal") == IN_PERSON
     _append_deal_status(deal_id, {
         "status": "Depositado",
-        "details": "Pago recibido y resguardado por Paklan. El vendedor debe enviar los productos a la bodega de Paklan para su verificación.",
+        "details": "Pago recibido y resguardado por Paklan. El comprador debe mostrar su código QR al vendedor al recibir el producto."
+        if in_person else
+        "Pago recibido y resguardado por Paklan. El vendedor debe enviar los productos a la bodega de Paklan para su verificación.",
         "paymentTransferred": True,
         "paymentDone": False,
         "cancelled": False,
@@ -1175,14 +1237,8 @@ def _find_deal_payment(deal_id: str, status: str):
     return None, None
 
 
-def _release_deal_payment(deal_id: str) -> None:
-    payment_ref, data = _find_deal_payment(deal_id, "succeeded")
-    if payment_ref is None or data.get("transferId"):
-        return
-    deal = db.collection("transactions").document(deal_id).get().to_dict() or {}
-    if deal.get("status") != "Liberar":
-        return
-
+def _transfer_seller_funds(payment_ref, data: dict, target_type: str, target_id: str) -> bool:
+    """Transfers the held seller amount to their connected account. Returns True once transferred."""
     seller_id = data.get("sellerId")
     user_snap = db.collection("users").document(seller_id).get()
     account_id = (user_snap.to_dict() or {}).get("stripeConnectedAccountId") if user_snap.exists else None
@@ -1205,17 +1261,17 @@ def _release_deal_payment(deal_id: str) -> None:
                 notif_type="payout_pending",
                 title="Configura tu cuenta de cobro",
                 body="Paklan verificó tus productos y el pago está listo para liberarse. Completa tu cuenta de Stripe para recibirlo.",
-                target_type="transaction",
-                target_id=deal_id,
+                target_type=target_type,
+                target_id=target_id,
             )
-        return
+        return False
 
     transfer_args = {
         "amount": data.get("sellerAmount", 0),
         "currency": data.get("currency", DEAL_CURRENCY),
         "destination": account_id,
-        "transfer_group": f"deal_{deal_id}",
-        "metadata": {"dealId": deal_id, "paymentId": payment_ref.id},
+        "transfer_group": f"{target_type}_{target_id}",
+        "metadata": {"targetId": target_id, "paymentId": payment_ref.id},
         "idempotency_key": f"transfer_{payment_ref.id}",
     }
     if data.get("chargeId"):
@@ -1228,13 +1284,26 @@ def _release_deal_payment(deal_id: str) -> None:
             "payoutError": str(e),
             "updatedAt": firestore.SERVER_TIMESTAMP,
         })
-        return
+        return False
 
     payment_ref.update({
         "transferId": transfer.id,
         "payoutStatus": "transferred",
         "updatedAt": firestore.SERVER_TIMESTAMP,
     })
+    return True
+
+
+def _release_deal_payment(deal_id: str) -> None:
+    payment_ref, data = _find_deal_payment(deal_id, "succeeded")
+    if payment_ref is None or data.get("transferId"):
+        return
+    deal = db.collection("transactions").document(deal_id).get().to_dict() or {}
+    if deal.get("status") != "Liberar":
+        return
+
+    if not _transfer_seller_funds(payment_ref, data, "deal", deal_id):
+        return
     _append_deal_status(deal_id, {
         "status": "Completado",
         "details": "Productos verificados por Paklan. El pago fue transferido al vendedor.",
@@ -1252,34 +1321,47 @@ def _release_pending_payouts(seller_id: str) -> None:
         .stream()
     )
     for doc in pending:
-        deal_id = (doc.to_dict() or {}).get("dealId")
-        if deal_id:
-            _release_deal_payment(deal_id)
+        info = doc.to_dict() or {}
+        if info.get("dealId"):
+            _release_deal_payment(info["dealId"])
+        elif info.get("tradeId"):
+            _release_trade_funds(info["tradeId"])
 
 
 def _refund_deal_payment(deal_id: str) -> None:
     payment_ref, data = _find_deal_payment(deal_id, "succeeded")
     if payment_ref is None or data.get("transferId") or data.get("refundId"):
         return
-    try:
-        refund = stripe.Refund.create(
-            payment_intent=data.get("paymentIntentId"),
-            metadata={"dealId": deal_id, "paymentId": payment_ref.id},
-            idempotency_key=f"refund_{payment_ref.id}",
-        )
-    except stripe.error.StripeError as e:
-        payment_ref.update({"refundError": str(e), "updatedAt": firestore.SERVER_TIMESTAMP})
-        return
+    # The agreed amount and the IVA are refunded; shipping and the Paklan fee are not.
+    iva = data.get("ivaFee")
+    if iva is None:
+        deal = db.collection("transactions").document(deal_id).get().to_dict() or {}
+        iva = _to_cents((deal.get("feeBreakdown") or {}).get("iva"))
+    refund_amount = int(data.get("sellerAmount") or 0) + int(iva or 0)
+    refund_id = None
+    if refund_amount > 0:
+        try:
+            refund = stripe.Refund.create(
+                payment_intent=data.get("paymentIntentId"),
+                amount=refund_amount,
+                metadata={"dealId": deal_id, "paymentId": payment_ref.id},
+                idempotency_key=f"refund_{payment_ref.id}_{refund_amount}",
+            )
+            refund_id = refund.id
+        except stripe.error.StripeError as e:
+            payment_ref.update({"refundError": str(e), "updatedAt": firestore.SERVER_TIMESTAMP})
+            return
     payment_ref.update({
         "status": "refunded",
-        "refundId": refund.id,
+        "refundId": refund_id,
+        "refundedAmount": refund_amount,
         "updatedAt": firestore.SERVER_TIMESTAMP,
     })
     _create_notification(
         user_id=data.get("buyerId"),
         notif_type="payment_refunded",
         title="Pago reembolsado",
-        body="El trato fue cancelado y tu pago será reembolsado.",
+        body="El trato fue cancelado y se reembolsará el monto acordado más el IVA. El envío y la comisión de Paklan no son reembolsables.",
         target_type="transaction",
         target_id=deal_id,
     )
@@ -1326,11 +1408,15 @@ def create_deal_payment_intent(req: https_fn.CallableRequest) -> dict:
             https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "Este trato ya fue pagado."
         )
 
-    total, platform_fee, seller_amount = _deal_amounts(deal)
+    breakdown = _deal_fee_breakdown(deal)
+    seller_amount = _to_cents(deal.get("amount"))
+    platform_fee = breakdown["total"]
+    total = seller_amount + platform_fee
     if total <= 0 or seller_amount <= 0:
         raise https_fn.HttpsError(
             https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "Invalid deal amount."
         )
+    _store_deal_fee(deal_ref, breakdown)
 
     def _payload(payment_id, payment_intent):
         return {
@@ -1375,6 +1461,7 @@ def create_deal_payment_intent(req: https_fn.CallableRequest) -> dict:
             "sellerId": members.get("sellerId"),
             "amount": total,
             "platformFee": platform_fee,
+            "ivaFee": breakdown["iva"],
             "sellerAmount": seller_amount,
             "currency": DEAL_CURRENCY,
             "status": "pending",
@@ -1455,6 +1542,22 @@ def confirm_deal_payment(req: https_fn.CallableRequest) -> dict:
 @firestore_fn.on_document_created(
     max_instances=40,
     memory=256,
+    document="transactions/{transactionId}",
+    region=REGION,
+)
+def set_deal_fee(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None]) -> None:
+    """Sets the fee shown to the users when a deal is created (recomputed again at payment time)."""
+    if event.data is None:
+        return
+    deal = event.data.to_dict() or {}
+    if not deal.get("amount"):
+        return
+    _store_deal_fee(event.data.reference, _deal_fee_breakdown(deal))
+
+
+@firestore_fn.on_document_created(
+    max_instances=40,
+    memory=256,
     document="transactions/{transactionId}/status/{statusId}",
     region=REGION,
     secrets=[STRIPE_SECRET_KEY],
@@ -1488,6 +1591,368 @@ def release_deal_on_liberar(
         return
     stripe.api_key = STRIPE_SECRET_KEY.value
     _release_deal_payment(event.params["transactionId"])
+
+
+# ============================================================================
+# TRADE PAYMENTS (TransactionTrade)
+# ============================================================================
+# 1. Once both traders confirm ("Aceptado") each one pays shipping + Paklan fee.
+#    The trader that adds money (traderB, who made the offer) also pays that money
+#    plus an 8% fee on it. Paklan fee: $170 fixed, shipping: $130.
+# 2. When both payments succeed the trade moves to "En verificación".
+# 3. Administración approves it: without money it is "Completado"; with money it
+#    is "Liberar" and the money is transferred to the other trader, then "Completado".
+# 4. If the trade is cancelled, the money added to each succeeded payment is refunded (fees are kept).
+
+TRADE_SHIPPING_FEE = 130  # MXN
+TRADE_PLATFORM_FEE = 170  # MXN, fixed per trader
+TRADE_MONEY_FEE_RATE = 0.08  # only on the money added to the trade
+
+
+def _trade_amounts(trade: dict, payer_id: str) -> dict:
+    """Amounts in cents that `payer_id` must pay for the trade."""
+    shipping = TRADE_SHIPPING_FEE * 100
+    money = _to_cents(trade.get("money")) if payer_id == trade.get("traderBId") else 0
+    money_fee = round(money * TRADE_MONEY_FEE_RATE)
+    platform = TRADE_PLATFORM_FEE * 100 + money_fee
+    return {
+        "shipping": shipping,
+        "platform": platform,
+        "moneyFee": money_fee,
+        "money": money,
+        "total": shipping + platform + money,
+    }
+
+
+def _find_trade_payments(trade_id: str, status: str = "succeeded") -> list:
+    docs = (
+        db.collection("paymentTransactions")
+        .where("tradeId", "==", trade_id)
+        .where("status", "==", status)
+        .stream()
+    )
+    return [(doc.reference, doc.to_dict() or {}) for doc in docs]
+
+
+def _refund_trade_payment(payment_ref, data: dict) -> None:
+    if data.get("transferId") or data.get("refundId"):
+        return
+    # Only the money added to the trade is refunded; shipping and fees are not.
+    refund_amount = int(data.get("moneyAmount") or 0)
+    refund_id = None
+    if refund_amount > 0:
+        try:
+            refund = stripe.Refund.create(
+                payment_intent=data.get("paymentIntentId"),
+                amount=refund_amount,
+                metadata={"tradeId": data.get("tradeId"), "paymentId": payment_ref.id},
+                idempotency_key=f"refund_{payment_ref.id}_{refund_amount}",
+            )
+            refund_id = refund.id
+        except stripe.error.StripeError as e:
+            payment_ref.update({"refundError": str(e), "updatedAt": firestore.SERVER_TIMESTAMP})
+            return
+    payment_ref.update({
+        "status": "refunded",
+        "refundId": refund_id,
+        "refundedAmount": refund_amount,
+        "updatedAt": firestore.SERVER_TIMESTAMP,
+    })
+    _create_notification(
+        user_id=data.get("buyerId"),
+        notif_type="payment_refunded",
+        title="Pago reembolsado",
+        body="El trueque fue cancelado. Solo se reembolsa el dinero del trueque; el envío y las comisiones no son reembolsables." if refund_amount > 0 else "El trueque fue cancelado. El envío y las comisiones no son reembolsables.",
+        target_type="trade",
+        target_id=data.get("tradeId"),
+    )
+
+
+def _mark_trade_paid(payment_ref, payment_intent) -> None:
+    """Idempotent: records the payment and moves the trade to verification when both traders paid."""
+    data = payment_ref.get().to_dict() or {}
+    if data.get("status") not in ("succeeded", "refunded"):
+        payment_ref.update({
+            "status": "succeeded",
+            "chargeId": _stripe_field(payment_intent, "latest_charge"),
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        })
+        data["status"] = "succeeded"
+        data["chargeId"] = _stripe_field(payment_intent, "latest_charge")
+    if data.get("status") != "succeeded":
+        return
+
+    trade_id = data.get("tradeId")
+    payer_id = data.get("buyerId")
+    if not trade_id:
+        return
+    trade_ref = db.collection("TransactionTrade").document(trade_id)
+
+    @firestore.transactional
+    def _apply(transaction):
+        trade = trade_ref.get(transaction=transaction).to_dict() or {}
+        flag = "traderAPaid" if payer_id == trade.get("traderAId") else "traderBPaid"
+        if trade.get("status") != "Aceptado":
+            return trade, "invalid"
+        if trade.get(flag):
+            return trade, "already"
+        both = all(
+            trade.get(f) or f == flag for f in ("traderAPaid", "traderBPaid")
+        )
+        updates = {flag: True, "updatedDate": firestore.SERVER_TIMESTAMP}
+        if both:
+            updates["status"] = "En verificación"
+            updates["details"] = "Pagos recibidos. Paklan está verificando el trueque."
+        transaction.update(trade_ref, updates)
+        return trade, "verification" if both else "paid"
+
+    trade, outcome = _apply(db.transaction())
+    if outcome == "invalid":
+        if trade.get("status") == "Cancelado":
+            _refund_trade_payment(payment_ref, data)
+        return
+    if outcome == "already":
+        return
+
+    other_id = trade.get("traderBId") if payer_id == trade.get("traderAId") else trade.get("traderAId")
+    if outcome == "verification":
+        for user_id in (payer_id, other_id):
+            _create_notification(
+                user_id=user_id,
+                notif_type="trade_verification",
+                title="Trueque en verificación",
+                body="Ambas partes pagaron. Paklan verificará el trueque y lo completará.",
+                target_type="trade",
+                target_id=trade_id,
+            )
+    else:
+        _create_notification(
+            user_id=other_id,
+            notif_type="trade_payment",
+            title="Tu contraparte ya pagó",
+            body="Realiza el pago de envío y cuota de Paklan para continuar con el trueque.",
+            target_type="trade",
+            target_id=trade_id,
+        )
+
+
+def _complete_trade(trade_id: str, trade: dict) -> None:
+    for user_id in (trade.get("traderAId"), trade.get("traderBId")):
+        _create_notification(
+            user_id=user_id,
+            notif_type="trade_completed",
+            title="Trueque completado",
+            body="Paklan verificó el trueque y está completado.",
+            target_type="trade",
+            target_id=trade_id,
+        )
+
+
+def _release_trade_funds(trade_id: str) -> None:
+    trade_ref = db.collection("TransactionTrade").document(trade_id)
+    trade = trade_ref.get().to_dict() or {}
+    if trade.get("status") != "Liberar":
+        return
+
+    for payment_ref, data in _find_trade_payments(trade_id):
+        if data.get("sellerAmount", 0) > 0 and not data.get("transferId"):
+            if not _transfer_seller_funds(payment_ref, data, "trade", trade_id):
+                return
+
+    trade_ref.update({
+        "status": "Completado",
+        "details": "Trueque verificado por Paklan. El dinero fue transferido.",
+        "updatedDate": firestore.SERVER_TIMESTAMP,
+    })
+    _complete_trade(trade_id, trade)
+
+
+@https_fn.on_call(
+    max_instances=40,
+    memory=256,
+    timeout_sec=30,
+    region=REGION,
+    secrets=[STRIPE_SECRET_KEY],
+)
+def create_trade_payment_intent(req: https_fn.CallableRequest) -> dict:
+    uid = _require_auth(req)
+    stripe.api_key = STRIPE_SECRET_KEY.value
+
+    trade_id = req.data.get("transactionId")
+    if not trade_id:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "transactionId is required."
+        )
+    trade = db.collection("TransactionTrade").document(trade_id).get().to_dict()
+    if not trade:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Trade not found.")
+    if uid not in (trade.get("traderAId"), trade.get("traderBId")):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED, "No participas en este trueque."
+        )
+    if trade.get("status") != "Aceptado" or not (
+        trade.get("traderAConfirmation") and trade.get("traderBConfirmation")
+    ):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "El trueque aún no está confirmado por ambas partes.",
+        )
+    paid_flag = "traderAPaid" if uid == trade.get("traderAId") else "traderBPaid"
+    if trade.get(paid_flag):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "Ya realizaste tu pago."
+        )
+
+    amounts = _trade_amounts(trade, uid)
+    receiver_id = trade.get("traderAId") if uid == trade.get("traderBId") else trade.get("traderBId")
+
+    def _payload(payment_id, payment_intent):
+        return {
+            "success": True,
+            "clientSecret": payment_intent.client_secret,
+            "paymentIntentId": payment_intent.id,
+            "paymentId": payment_id,
+            "amount": amounts["total"],
+            "shippingFee": amounts["shipping"],
+            "platformFee": amounts["platform"],
+            "moneyAmount": amounts["money"],
+            "currency": DEAL_CURRENCY,
+        }
+
+    try:
+        stale = (
+            db.collection("paymentTransactions")
+            .where("tradeId", "==", trade_id)
+            .where("buyerId", "==", uid)
+            .where("status", "==", "pending")
+            .stream()
+        )
+        for doc in stale:
+            info = doc.to_dict() or {}
+            if not info.get("paymentIntentId"):
+                doc.reference.update({"status": "canceled", "updatedAt": firestore.SERVER_TIMESTAMP})
+                continue
+            existing_pi = stripe.PaymentIntent.retrieve(info["paymentIntentId"])
+            if existing_pi.status == "succeeded":
+                _mark_trade_paid(doc.reference, existing_pi)
+                return {"success": True, "alreadyPaid": True}
+            if existing_pi.status in _PI_REUSABLE_STATUSES and existing_pi.amount == amounts["total"]:
+                return _payload(doc.id, existing_pi)
+            if existing_pi.status in _PI_REUSABLE_STATUSES or existing_pi.status == "processing":
+                stripe.PaymentIntent.cancel(existing_pi.id)
+            doc.reference.update({"status": "canceled", "updatedAt": firestore.SERVER_TIMESTAMP})
+
+        customer_id = _get_or_create_customer(uid, req.auth.token.get("email"))
+        payment_id = str(uuid.uuid4())
+        payment_ref = db.collection("paymentTransactions").document(payment_id)
+        payment_ref.set({
+            "kind": "trade",
+            "tradeId": trade_id,
+            "buyerId": uid,
+            "sellerId": receiver_id,
+            "amount": amounts["total"],
+            "shippingFee": amounts["shipping"],
+            "platformFee": amounts["platform"] + amounts["shipping"],
+            "moneyAmount": amounts["money"],
+            "sellerAmount": amounts["money"],
+            "currency": DEAL_CURRENCY,
+            "status": "pending",
+            "paymentIntentId": None,
+            "chargeId": None,
+            "transferId": None,
+            "payoutStatus": "held" if amounts["money"] else "none",
+            "description": trade.get("name"),
+            "createdAt": firestore.SERVER_TIMESTAMP,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        })
+
+        payment_intent = stripe.PaymentIntent.create(
+            amount=amounts["total"],
+            currency=DEAL_CURRENCY,
+            customer=customer_id,
+            automatic_payment_methods={"enabled": True},
+            transfer_group=f"trade_{trade_id}",
+            description=f"Paklan trueque: {trade.get('name') or trade_id}",
+            metadata={
+                "transactionId": payment_id,
+                "tradeId": trade_id,
+                "buyerId": uid,
+            },
+            idempotency_key=payment_id,
+        )
+    except stripe.error.StripeError as e:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
+
+    payment_ref.update({
+        "paymentIntentId": payment_intent.id,
+        "updatedAt": firestore.SERVER_TIMESTAMP,
+    })
+    return _payload(payment_id, payment_intent)
+
+
+@https_fn.on_call(
+    max_instances=40,
+    memory=256,
+    timeout_sec=30,
+    region=REGION,
+    secrets=[STRIPE_SECRET_KEY],
+)
+def confirm_trade_payment(req: https_fn.CallableRequest) -> dict:
+    """Verifies the PaymentIntent with Stripe after the PaymentSheet closes."""
+    uid = _require_auth(req)
+    stripe.api_key = STRIPE_SECRET_KEY.value
+
+    trade_id = req.data.get("transactionId")
+    if not trade_id:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "transactionId is required."
+        )
+
+    payments = (
+        db.collection("paymentTransactions")
+        .where("tradeId", "==", trade_id)
+        .where("buyerId", "==", uid)
+        .stream()
+    )
+    last_status = None
+    for doc in payments:
+        info = doc.to_dict() or {}
+        if info.get("status") not in ("pending", "succeeded") or not info.get("paymentIntentId"):
+            continue
+        try:
+            payment_intent = stripe.PaymentIntent.retrieve(info["paymentIntentId"])
+        except stripe.error.StripeError as e:
+            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
+        last_status = payment_intent.status
+        if payment_intent.status == "succeeded":
+            _mark_trade_paid(doc.reference, payment_intent)
+            return {"paid": True, "status": "succeeded"}
+    return {"paid": False, "status": last_status}
+
+
+@firestore_fn.on_document_updated(
+    max_instances=40,
+    memory=256,
+    document="TransactionTrade/{tradeId}",
+    region=REGION,
+    secrets=[STRIPE_SECRET_KEY],
+)
+def settle_trade_payments(
+    event: firestore_fn.Event[firestore_fn.Change[firestore_fn.DocumentSnapshot]]
+) -> None:
+    """Refunds paid fees when a trade is cancelled; releases the money once Paklan approves it."""
+    before = event.data.before.to_dict() or {}
+    after = event.data.after.to_dict() or {}
+    if before.get("status") == after.get("status"):
+        return
+    stripe.api_key = STRIPE_SECRET_KEY.value
+    trade_id = event.params["tradeId"]
+
+    if after.get("status") == "Cancelado":
+        for payment_ref, data in _find_trade_payments(trade_id):
+            _refund_trade_payment(payment_ref, data)
+    elif after.get("status") == "Liberar":
+        _release_trade_funds(trade_id)
 
 
 # ============================================================================
@@ -1682,7 +2147,11 @@ def _handle_payment_intent_succeeded(payment_intent: dict) -> None:
     if not transaction_id:
         return
     payment_ref = db.collection("paymentTransactions").document(transaction_id)
-    if not payment_ref.get().exists:
+    snap = payment_ref.get()
+    if not snap.exists:
+        return
+    if (snap.to_dict() or {}).get("kind") == "trade":
+        _mark_trade_paid(payment_ref, payment_intent)
         return
     _mark_deal_paid(payment_ref, payment_intent)
 
@@ -1770,7 +2239,7 @@ def update_seller_stats_on_transaction_change(
 
     if before.get("status") == after.get("status"):
         return  # Only react to a status transition.
-    if after.get("status") != "succeeded":
+    if after.get("status") != "succeeded" or after.get("kind") == "trade":
         return
 
     seller_id = after.get("sellerId")
@@ -1797,16 +2266,23 @@ def notify_seller_on_payment_succeeded(
     after = event.data.after.to_dict() or {}
     if before.get("status") == after.get("status") or after.get("status") != "succeeded":
         return
+    if after.get("kind") == "trade":
+        return
 
     seller_id = after.get("sellerId")
     if not seller_id:
         return
 
+    deal_doc = db.collection("transactions").document(after.get("dealId")).get() if after.get("dealId") else None
+    in_person = bool(deal_doc and deal_doc.exists and (deal_doc.to_dict() or {}).get("typeOfDeal") == IN_PERSON)
+
     _create_notification(
         user_id=seller_id,
         notif_type="new_payment",
         title="Pago recibido",
-        body="Para liberar el pago, envía los productos, una vez enviados a Paklan y verificados, se liberarán los recursos",
+        body="Entrega el producto en persona y escanea el código QR del comprador para recibir el pago."
+        if in_person else
+        "Para liberar el pago, envía los productos, una vez enviados a Paklan y verificados, se liberarán los recursos",
         target_type="transaction",
         target_id=after.get("dealId") or event.params["transactionId"],
         extra={"amountCents": after.get("sellerAmount", 0)},
@@ -2060,6 +2536,36 @@ def admin_list_pending_releases(req: https_fn.CallableRequest) -> dict:
             "payoutStatus": (payment or {}).get("payoutStatus"),
             "releaseComment": deal.get("releaseComment"),
         })
+    for item in items:
+        item["kind"] = "deal"
+
+    trades = db.collection("TransactionTrade").where(
+        filter=firestore.FieldFilter("status", "in", ["En verificación", "Liberar"])
+    ).get()
+    for doc in trades:
+        trade = doc.to_dict() or {}
+        trade_payout = None
+        if trade.get("status") == "Liberar":
+            money_payments = [
+                data for _, data in _find_trade_payments(doc.id) if data.get("sellerAmount", 0) > 0
+            ]
+            trade_payout = money_payments[0].get("payoutStatus") if money_payments else None
+        items.append({
+            "kind": "trade",
+            "transactionId": doc.id,
+            "name": trade.get("name") or trade.get("productOffered"),
+            "dealDetails": trade.get("details"),
+            "amount": trade.get("money"),
+            "fee": None,
+            "status": trade.get("status"),
+            "buyerId": trade.get("traderBId"),
+            "sellerId": trade.get("traderAId"),
+            "buyerName": trade.get("traderBDisplayName") or _name(trade.get("traderBId")),
+            "sellerName": trade.get("traderADisplayName") or _name(trade.get("traderAId")),
+            "updatedDate": _iso(trade.get("updatedDate")),
+            "payoutStatus": trade_payout,
+            "releaseComment": None,
+        })
     items.sort(key=lambda item: item.get("updatedDate") or "")
     return {"items": items}
 
@@ -2112,6 +2618,51 @@ def admin_release_deal(req: https_fn.CallableRequest) -> dict:
         "releasedBy": admin_uid,
     })
     _audit(admin_uid, "release_deal", deal_id, comment)
+    return {"success": True}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def admin_complete_trade(req: https_fn.CallableRequest) -> dict:
+    """Approves a trade in 'En verificación': 'Completado', or 'Liberar' when money must be paid out."""
+    admin_uid, _ = _require_admin(req)
+    trade_id = req.data.get("transactionId")
+    comment = (req.data.get("comment") or "").strip()
+    if not trade_id:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "transactionId is required.")
+    if len(comment) < 3:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Agrega un comentario de la verificación."
+        )
+
+    trade_ref = db.collection("TransactionTrade").document(trade_id)
+
+    @firestore.transactional
+    def _complete(transaction):
+        snap = trade_ref.get(transaction=transaction)
+        trade = snap.to_dict() or {}
+        if not trade:
+            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Trade not found.")
+        if trade.get("status") != "En verificación":
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "El trueque no está pendiente de verificación.",
+            )
+        has_money = bool(trade.get("money")) and trade.get("money") > 0
+        transaction.update(trade_ref, {
+            "status": "Liberar" if has_money else "Completado",
+            "details": "Trueque verificado por Paklan. Liberando el dinero."
+            if has_money else "Trueque verificado por Paklan.",
+            "updatedDate": firestore.SERVER_TIMESTAMP,
+            "releaseComment": comment,
+            "releasedBy": admin_uid,
+            "releasedAt": firestore.SERVER_TIMESTAMP,
+        })
+        return trade
+
+    trade = _complete(db.transaction())
+    if not (trade.get("money") and trade.get("money") > 0):
+        _complete_trade(trade_id, trade)
+    _audit(admin_uid, "complete_trade", trade_id, comment)
     return {"success": True}
 
 
@@ -2229,4 +2780,151 @@ def admin_remove_admin(req: https_fn.CallableRequest) -> dict:
         raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "uid is required.")
     db.collection("admins").document(target).delete()
     _audit(owner_uid, "remove_admin", target)
+    return {"success": True}
+
+
+MAX_TAX_DOC_BYTES = 5 * 1024 * 1024
+
+
+@https_fn.on_call(max_instances=10, memory=512, region=REGION, timeout_sec=120)
+def process_tax_document(req: https_fn.CallableRequest) -> dict:
+    """
+    Validates a "Constancia de Situación Fiscal" (pdf or jpg), stores the original in
+    Storage and the parsed data in users/{uid}/document/{docId}. Invalid files are discarded.
+    """
+    import base64
+    import csf_parser
+    from urllib.parse import quote
+    from firebase_admin import storage as admin_storage
+
+    if req.auth is None:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Authentication required.")
+    uid = req.auth.uid
+    invalid = https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Documento inválido")
+
+    try:
+        data = base64.b64decode(req.data.get("data") or "", validate=True)
+    except Exception:
+        raise invalid
+    if not data or len(data) > MAX_TAX_DOC_BYTES:
+        raise invalid
+
+    if data.startswith(b"%PDF"):
+        extension, content_type = "pdf", "application/pdf"
+    elif data.startswith(b"\xff\xd8\xff"):
+        extension, content_type = "jpg", "image/jpeg"
+    else:
+        raise invalid
+
+    try:
+        text = csf_parser.extract_pdf_text(data) if extension == "pdf" else csf_parser.extract_image_text(data)
+        parsed = csf_parser.parse_csf(text)
+    except csf_parser.InvalidDocument:
+        raise invalid
+    except Exception as e:
+        print(f"process_tax_document: text extraction failed: {e}")
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, "No se pudo leer el documento.")
+
+    doc_ref = db.collection("users").document(uid).collection("document").document()
+    path = f"users/{uid}/documents/{doc_ref.id}.{extension}"
+    token = str(uuid.uuid4())
+    bucket = admin_storage.bucket()
+    blob = bucket.blob(path)
+    blob.metadata = {"firebaseStorageDownloadTokens": token}
+    blob.upload_from_string(data, content_type=content_type)
+    url = f"https://firebasestorage.googleapis.com/v0/b/{bucket.name}/o/{quote(path, safe='')}?alt=media&token={token}"
+
+    parsed["Documento_Original"] = url
+    parsed["storagePath"] = path
+    parsed["uploadedAt"] = firestore.SERVER_TIMESTAMP
+    doc_ref.set(parsed)
+    return {"success": True, "documentId": doc_ref.id, "rfc": parsed["RFC"]}
+
+
+# ============================================================================
+# IN-PERSON DELIVERY (QR)
+# ============================================================================
+# Only for deals (ISO / sell) whose typeOfDeal is "En persona". After the buyer
+# pays ("Depositado") the buyer shows a QR; when the seller scans it the deal moves
+# to "Liberar" and release_deal_on_liberar transfers the funds and completes it.
+# The secret lives in dealQrTokens/{dealId}, which no client can read.
+
+def _in_person_paid_deal(deal_id: str) -> dict:
+    deal = db.collection("transactions").document(deal_id).get().to_dict() or {}
+    if not deal:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Deal not found.")
+    if deal.get("typeOfDeal") != IN_PERSON:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "Este trato no es en persona."
+        )
+    if deal.get("status") != "Depositado":
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "El trato no está pendiente de entrega."
+        )
+    return deal
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def get_deal_qr(req: https_fn.CallableRequest) -> dict:
+    """Returns the QR payload for the buyer of a paid in-person deal."""
+    import secrets
+
+    uid = _require_auth(req)
+    deal_id = req.data.get("transactionId")
+    if not deal_id:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "transactionId is required.")
+    deal = _in_person_paid_deal(deal_id)
+    if (deal.get("members") or {}).get("buyerId") != uid:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED, "Solo el comprador puede ver el código."
+        )
+
+    token_ref = db.collection("dealQrTokens").document(deal_id)
+    snap = token_ref.get()
+    token = (snap.to_dict() or {}).get("token") if snap.exists else None
+    if not token:
+        token = secrets.token_urlsafe(24)
+        token_ref.set({"token": token, "buyerId": uid, "createdAt": firestore.SERVER_TIMESTAMP})
+    return {"payload": f"paklan-deal:{deal_id}:{token}"}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def redeem_deal_qr(req: https_fn.CallableRequest) -> dict:
+    """The seller scans the buyer's QR: marks the deal 'Liberar' so the funds are released."""
+    import hmac
+
+    uid = _require_auth(req)
+    payload = (req.data.get("payload") or "").strip()
+    parts = payload.split(":")
+    invalid = https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Código QR inválido.")
+    if len(parts) != 3 or parts[0] != "paklan-deal" or not parts[1] or not parts[2]:
+        raise invalid
+    deal_id, token = parts[1], parts[2]
+
+    deal = _in_person_paid_deal(deal_id)
+    if (deal.get("members") or {}).get("sellerId") != uid:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED, "Solo el vendedor puede escanear este código."
+        )
+    snap = db.collection("dealQrTokens").document(deal_id).get()
+    stored = (snap.to_dict() or {}).get("token") if snap.exists else None
+    if not stored or not hmac.compare_digest(stored, token):
+        raise invalid
+    payment_ref, _ = _find_deal_payment(deal_id, "succeeded")
+    if payment_ref is None:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "No hay un pago confirmado para este trato."
+        )
+
+    db.collection("dealQrTokens").document(deal_id).delete()
+    db.collection("transactions").document(deal_id).update({
+        "releasedBy": uid,
+        "releasedAt": firestore.SERVER_TIMESTAMP,
+        "releaseComment": "Entrega en persona confirmada con código QR.",
+    })
+    _append_deal_status(deal_id, {
+        "status": "Liberar",
+        "details": "Entrega en persona confirmada con código QR. Liberando el pago al vendedor.",
+        "releasedBy": uid,
+    })
     return {"success": True}

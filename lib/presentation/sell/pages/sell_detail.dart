@@ -526,7 +526,7 @@ class _SellDetailState extends State<SellDetail> {
                                                           style: TextStyle(fontSize: 15, overflow: TextOverflow.ellipsis, decoration: TextDecoration.underline),
                                                           ),
                                                                                          ),
-                                                    Text("(${sellerProfileEntity.totalRatingSum})", style: TextStyle(fontSize: 15, overflow: TextOverflow.ellipsis),),
+                                                    Text("(${sellerProfileEntity.totalRatingCount})", style: TextStyle(fontSize: 15, overflow: TextOverflow.ellipsis),),
                                                  ],
                                                ),
                                               SizedBox(height: 5,),

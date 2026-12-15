@@ -1,2 +1,4 @@
 firebase_functions
 stripe>=9.5.0
+pypdf>=4.0.0
+google-cloud-vision>=3.7.0

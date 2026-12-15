@@ -33,12 +33,12 @@ class SellerModel {
 
   factory SellerModel.fromMap(Map<String, dynamic> map) {
     return SellerModel(
-      totalRatingSum: map['totalRatingSum'] ?? 0,
+      totalRatingSum: (map['totalRatingSum'] as num?)?.toInt() ?? 0,
       transactionId: map['transactionId'] ?? '',
-      totalRatingCount: map['totalRatingCount'] ?? 0,
-      averageRating: map['averageRating'] ?? 0.0,
+      totalRatingCount: ((map['totalRatingCount'] ?? map['ratingCount']) as num?)?.toInt() ?? 0,
+      averageRating: (map['averageRating'] as num?)?.toDouble() ?? 0.0,
       lastRatingMessage: map['lastRatingMessage'] ?? '',
-      updatedDate: map['updatedDate'] ?? ''
+      updatedDate: map['updatedDate']?.toString() ?? ''
     );
   }
   

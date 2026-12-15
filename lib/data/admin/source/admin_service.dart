@@ -26,6 +26,7 @@ class AdminUser {
 }
 
 class PendingRelease {
+  final String kind;
   final String transactionId;
   final String name;
   final String dealDetails;
@@ -38,7 +39,8 @@ class PendingRelease {
   final String? payoutStatus;
 
   PendingRelease.fromMap(Map<String, dynamic> map)
-      : transactionId = map['transactionId'] as String,
+      : kind = (map['kind'] as String?) ?? 'deal',
+        transactionId = map['transactionId'] as String,
         name = (map['name'] as String?) ?? '',
         dealDetails = (map['dealDetails'] as String?) ?? '',
         amount = (map['amount'] ?? '').toString(),
@@ -49,6 +51,7 @@ class PendingRelease {
         updatedDate = map['updatedDate'] as String?,
         payoutStatus = map['payoutStatus'] as String?;
 
+  bool get isTrade => kind == 'trade';
   bool get isReleased => status == 'Liberar';
 }
 
@@ -78,6 +81,9 @@ class AdminService {
 
   Future<List<PendingRelease>> pendingReleases() async =>
       _items(await _call('admin_list_pending_releases')).map(PendingRelease.fromMap).toList();
+
+  Future<void> completeTrade(String transactionId, String comment) =>
+      _call('admin_complete_trade', {'transactionId': transactionId, 'comment': comment});
 
   Future<void> releaseDeal(String transactionId, String comment) =>
       _call('admin_release_deal', {'transactionId': transactionId, 'comment': comment});

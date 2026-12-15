@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:paklan/common/widgets/appbar/app_bar.dart';
@@ -20,7 +21,28 @@ class _PaymentState extends State<Payment> {
   String? _error;
 
   double get _amount => double.tryParse(widget.transaction.amount ?? '') ?? 0;
-  double get _fee => double.tryParse(widget.transaction.fee ?? '') ?? 0;
+  late double _fee = double.tryParse(widget.transaction.fee ?? '') ?? 0;
+  late Map<String, dynamic>? _breakdown = widget.transaction.feeBreakdown;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshFee();
+  }
+
+  // The fee depends on the seller's tax document, so read the latest value.
+  Future<void> _refreshFee() async {
+    final id = widget.transaction.transactionId;
+    if (id == null || id.isEmpty) return;
+    try {
+      final data = (await FirebaseFirestore.instance.collection('transactions').doc(id).get()).data();
+      if (data == null || !mounted) return;
+      setState(() {
+        _fee = double.tryParse((data['fee'] ?? '').toString()) ?? _fee;
+        _breakdown = data['feeBreakdown'] is Map ? Map<String, dynamic>.from(data['feeBreakdown']) : _breakdown;
+      });
+    } catch (_) {}
+  }
 
   String _money(double value) => '\$${value.toStringAsFixed(2)} mxn';
 
@@ -83,7 +105,14 @@ class _PaymentState extends State<Payment> {
                   textAlign: TextAlign.center, style: const TextStyle(color: Colors.black54)),
               const SizedBox(height: 20),
               _row('Monto acordado', _money(_amount)),
-              _row('Comisión', _money(_fee)),
+              if (_breakdown != null) ...[
+                if (((_breakdown!['shipping'] ?? 0) as num) > 0)
+                  _row('Envío', _money(((_breakdown!['shipping']) as num).toDouble())),
+                _row('IVA (${(((_breakdown!['ivaRate'] ?? 0.16) as num) * 100).toStringAsFixed(0)}%)',
+                    _money(((_breakdown!['iva'] ?? 0) as num).toDouble())),
+                _row('Comisión Paklan (10%)', _money(((_breakdown!['paklan'] ?? 0) as num).toDouble())),
+              ] else
+                _row('Comisión', _money(_fee)),
               const Divider(color: Colors.white38),
               _row('Total a pagar', _money(_amount + _fee), bold: true),
               const SizedBox(height: 16),

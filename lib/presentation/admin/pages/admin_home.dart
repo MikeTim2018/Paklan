@@ -53,7 +53,11 @@ class _PendingReleasesState extends State<_PendingReleases> {
   final AdminService _service = AdminService();
   late Future<List<PendingRelease>> _future = _service.pendingReleases();
 
-  void _reload() => setState(() => _future = _service.pendingReleases());
+  void _reload() {
+    setState(() {
+      _future = _service.pendingReleases();
+    });
+  }
 
   Future<void> _open(PendingRelease item) async {
     AppNavigator.push(context, AdminReleaseDetail(item: item, onReleased: _reload));
@@ -99,16 +103,18 @@ class _PendingReleasesState extends State<_PendingReleases> {
                     final item = items[i];
                     return ListTile(
                       leading: Icon(
-                        item.isReleased ? Icons.hourglass_top : Icons.inventory_2_outlined,
+                        item.isReleased
+                            ? Icons.hourglass_top
+                            : item.isTrade ? Icons.swap_horiz : Icons.inventory_2_outlined,
                         color: item.isReleased ? Colors.orange : Colors.black87,
                       ),
-                      title: Text(item.name),
+                      title: Text(item.isTrade ? 'Trueque: ${item.name}' : item.name),
                       subtitle: Text(
                         '${item.sellerName} → ${item.buyerName}\n'
                         '${item.isReleased ? 'Liberado, ${_payoutLabel(item.payoutStatus)}' : 'Esperando verificación'}',
                       ),
                       isThreeLine: true,
-                      trailing: Text('\$${item.amount} mxn'),
+                      trailing: item.isTrade && (double.tryParse(item.amount) ?? 0) <= 0 ? null : Text('\$${item.amount} mxn'),
                       onTap: () => _open(item),
                     );
                   },

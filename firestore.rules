@@ -44,13 +44,15 @@ service cloud.firestore {
       allow create: if signedIn()
         && me() == userId
         && request.resource.data.keys().hasOnly(
-            ['displayName', 'email', 'userId', 'photoLink', 'createdAt'])
+            ['displayName', 'email', 'userId', 'photoLink', 'createdAt',
+             'termsAcceptedAt', 'termsVersion'])
         && request.resource.data.userId == userId;
 
       allow update: if signedIn()
         && me() == userId
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
-            ['photoLink', 'active', 'lastActive', 'tokens', 'CLABEs', 'notificationNumber'])
+            ['photoLink', 'active', 'lastActive', 'tokens', 'CLABEs', 'notificationNumber',
+             'termsAcceptedAt', 'termsVersion'])
         && (!('notificationNumber' in request.resource.data.diff(resource.data).affectedKeys())
             || request.resource.data.notificationNumber == 0)
         && (!('tokens' in request.resource.data.diff(resource.data).affectedKeys())
@@ -59,6 +61,12 @@ service cloud.firestore {
             || (request.resource.data.CLABEs is list && request.resource.data.CLABEs.size() <= 10));
 
       allow delete: if false;
+
+      // Written only by the process_tax_document function after validation.
+      match /document/{docId} {
+        allow read: if signedIn() && me() == userId;
+        allow write: if false;
+      }
     }
 
     // Written only by functions.
@@ -126,10 +134,8 @@ service cloud.firestore {
 
       function feeOk(d) {
         let amount = float(d.amount);
-        return amount > 0
-          && (amount < 220
-              ? float(d.fee) == 30
-              : float(d.fee) == math.floor(amount * 0.07));
+        // The real fee is computed server-side (set_deal_fee / payment intent).
+        return amount > 0;
       }
 
       allow read: if isMember(resource.data);
@@ -234,7 +240,7 @@ service cloud.firestore {
           && request.resource.data.transactionId == tid
           && request.resource.data.buyerId == deal().members.buyerId
           && request.resource.data.sellerId == deal().members.sellerId
-          && request.resource.data.get('cancelledBy', null) in [null, me()]
+          && request.resource.data.get('cancelledBy', null) in [null, '', me()]
           && statusOk(request.resource.data)
           && paymentFlagsOk(request.resource.data)
           && ratingsOk(request.resource.data)
@@ -277,20 +283,16 @@ service cloud.firestore {
             : request.resource.data.traderAConfirmation == false)
         && request.resource.data.createdDate == request.time;
 
-      // Each trader can only change their own confirmation / sent flag (to
-      // true), and "Aceptado" / "Productos enviados" need both sides.
+      // Traders only confirm their side, accept (both confirmed) or cancel.
+      // Payment flags and the statuses "En verificación" / "Liberar" /
+      // "Completado" are written by Cloud Functions only.
       allow update: if isTrader(resource.data)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
-            ['traderAConfirmation', 'traderBConfirmation', 'traderASent', 'traderBSent',
-             'status', 'updatedDate', 'transactionId'])
+            ['traderAConfirmation', 'traderBConfirmation', 'status', 'updatedDate', 'transactionId'])
         && (!('traderAConfirmation' in request.resource.data.diff(resource.data).affectedKeys())
             || (me() == resource.data.traderAId && request.resource.data.traderAConfirmation == true))
         && (!('traderBConfirmation' in request.resource.data.diff(resource.data).affectedKeys())
             || (me() == resource.data.traderBId && request.resource.data.traderBConfirmation == true))
-        && (!('traderASent' in request.resource.data.diff(resource.data).affectedKeys())
-            || (me() == resource.data.traderAId && request.resource.data.traderASent == true))
-        && (!('traderBSent' in request.resource.data.diff(resource.data).affectedKeys())
-            || (me() == resource.data.traderBId && request.resource.data.traderBSent == true))
         && (!('transactionId' in request.resource.data.diff(resource.data).affectedKeys())
             || (!('transactionId' in resource.data) && request.resource.data.transactionId == id))
         && (!('updatedDate' in request.resource.data.diff(resource.data).affectedKeys())
@@ -300,10 +302,7 @@ service cloud.firestore {
                 && ((request.resource.data.status == 'Cancelado')
                     || (request.resource.data.status == 'Aceptado'
                         && request.resource.data.traderAConfirmation == true
-                        && request.resource.data.traderBConfirmation == true)
-                    || (request.resource.data.status == 'Productos enviados'
-                        && request.resource.data.traderASent == true
-                        && request.resource.data.traderBSent == true))));
+                        && request.resource.data.traderBConfirmation == true))));
 
       allow delete: if false;
     }

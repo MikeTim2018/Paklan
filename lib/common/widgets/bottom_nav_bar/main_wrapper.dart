@@ -7,6 +7,7 @@ import 'package:paklan/common/bloc/bottom_nav_bar/bottom_nav_cubit.dart';
 import 'package:paklan/common/helper/navigator/app_navigator.dart';
 import 'package:paklan/common/helper/stream_provider/app_stream_provider.dart';
 import 'package:paklan/core/configs/theme/app_colors.dart';
+import 'package:paklan/presentation/documents/widgets/tax_document_hint.dart';
 import 'package:paklan/presentation/home/pages/settings.dart' as home_settings;
 import 'package:paklan/presentation/in_search_of/pages/in_search_of_home.dart';
 import 'package:paklan/presentation/sell/pages/sell_home.dart';
@@ -179,10 +180,24 @@ Widget _mainWrapperBody() {
         );
       }
     },
-    child: PageView(
-      onPageChanged: (int page) => onPageChanged(page),
-      controller: pageController,
-      children: topLevelPages,
+    child: Stack(
+      children: [
+        PageView(
+          onPageChanged: (int page) => onPageChanged(page),
+          controller: pageController,
+          children: topLevelPages,
+        ),
+        BlocBuilder<BottomNavCubit, int>(
+          builder: (context, page) => page == 0
+              ? const Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 76,
+                  child: SafeArea(child: TaxDocumentHint()),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
     ),
   );
 }

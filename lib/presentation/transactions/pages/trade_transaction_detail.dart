@@ -14,6 +14,7 @@ import 'package:paklan/data/transactions/models/trade_transaction.dart';
 import 'package:paklan/domain/transactions/entity/trade_transaction.dart';
 import 'package:paklan/domain/transactions/usecases/get_trade_transaction.dart';
 import 'package:paklan/domain/transactions/usecases/update_trade_transaction.dart';
+import 'package:paklan/presentation/payments/pages/stripe_service.dart';
 import 'package:paklan/service_locator.dart';
 
 class TradeTransactionDetail extends StatefulWidget {
@@ -24,14 +25,21 @@ class TradeTransactionDetail extends StatefulWidget {
   State<TradeTransactionDetail> createState() => _TradeTransactionDetailState();
 }
 
+const double _tradeShippingFee = 130;
+const double _tradePlatformFee = 170;
+const double _tradeMoneyFeeRate = 0.08;
+
 class _TradeTransactionDetailState extends State<TradeTransactionDetail> {
+  final StripeService _stripeService = StripeService();
+  bool _paying = false;
+
   late final Stream<DocumentSnapshot<Map<String, dynamic>>> _stream =
       sl<GetTradeTransactionUseCase>().call(widget.trade.transactionId);
   final String _uid = FirebaseAuth.instance.currentUser?.uid ?? '';
 
   int _step(TradeTransactionEntity t) {
     if (t.status == 'Completado') return 5;
-    if (t.status == 'Productos enviados') return 3;
+    if (t.status == 'En verificación' || t.status == 'Liberar') return 3;
     if (t.traderAConfirmation && t.traderBConfirmation) return 2;
     return 1;
   }
@@ -150,32 +158,64 @@ class _TradeTransactionDetailState extends State<TradeTransactionDetail> {
       ]);
     }
 
-    if (t.status == 'Productos enviados') {
-      return const Text(
-          'Ambos productos ya fueron enviados al almacén de Paklan. Paklan los está verificando y después serán enviados a cada persona.');
+    if (t.status == 'En verificación' || t.status == 'Liberar') {
+      final hasMoney = (t.money ?? 0) > 0;
+      return Text(t.status == 'Liberar'
+          ? 'Paklan verificó el trueque. Estamos liberando el dinero a la otra parte.'
+          : 'Ambos pagos fueron recibidos. Paklan está verificando el trueque'
+              '${hasMoney ? ' y después liberará el dinero' : ''}.');
     }
 
-    final iSent = isA ? t.traderASent : t.traderBSent;
-    final otherSent = isA ? t.traderBSent : t.traderASent;
-    final info = const Text(
-        'En el paso "Productos enviados", los productos se enviarán al almacén de Paklan para ser inspeccionados y después serán enviados a cada persona.');
-    if (iSent) {
-      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        info,
-        const SizedBox(height: 8),
-        const Text('Ya marcaste tu producto como enviado. Espera a que la otra parte envíe el suyo.'),
-      ]);
-    }
+    final iPaid = isA ? t.traderAPaid : t.traderBPaid;
+    final money = isA ? 0.0 : (t.money ?? 0);
+    final moneyFee = (money * _tradeMoneyFeeRate * 100).roundToDouble() / 100;
+    final total = _tradeShippingFee + _tradePlatformFee + moneyFee + money;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      info,
+      const Text('Para continuar, ambas partes deben pagar el envío y la cuota de Paklan.'),
       const SizedBox(height: 8),
-      _button('Marcar mi producto como enviado', () {
-        update({
-          isA ? 'traderASent' : 'traderBSent': true,
-          if (otherSent) 'status': 'Productos enviados',
-        });
-      }),
+      _feeRow('Envío', _tradeShippingFee),
+      _feeRow('Cuota Paklan', _tradePlatformFee),
+      if (money > 0) _feeRow('Comisión por dinero (8%)', moneyFee),
+      if (money > 0) _feeRow('Dinero del trueque', money),
+      const Divider(),
+      _feeRow('Total a pagar', total, bold: true),
+      const SizedBox(height: 12),
+      if (iPaid)
+        const Text('Ya realizaste tu pago. Espera a que la otra parte pague para pasar a verificación.')
+      else
+        _paying
+            ? const Center(child: CircularProgressIndicator())
+            : _button('Pagar \$${total.toStringAsFixed(0)} mxn', () => _pay(t)),
+      const SizedBox(height: 8),
+      if (!iPaid && !(isA ? t.traderBPaid : t.traderAPaid))
+        _button('Cancelar trueque', () => update({'status': 'Cancelado'}), color: Colors.red),
     ]);
+  }
+
+  Widget _feeRow(String label, double amount, {bool bold = false}) {
+    final style = TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+        Text(label, style: style),
+        Text('\$${amount.toStringAsFixed(2)} mxn', style: style),
+      ]),
+    );
+  }
+
+  Future<void> _pay(TradeTransactionEntity t) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _paying = true);
+    try {
+      await _stripeService.payTrade(t.transactionId);
+      messenger.showSnackBar(const SnackBar(content: Text('Pago realizado'), behavior: SnackBarBehavior.floating));
+    } on StripePaymentException catch (e) {
+      if (!e.cancelled) {
+        messenger.showSnackBar(SnackBar(content: Text(e.message), behavior: SnackBarBehavior.floating));
+      }
+    } finally {
+      if (mounted) setState(() => _paying = false);
+    }
   }
 
   Widget _withCancel(Widget child, VoidCallback onCancel) => Column(children: [
@@ -229,7 +269,7 @@ class _Stepper extends StatelessWidget {
       steps: [
         _step(0, _svg(AppVectors.check), 'Trato\n Envíado'),
         _step(1, _svg(AppVectors.handshake), 'Trato\n Confirmado'),
-        _step(2, const Icon(Icons.local_shipping_outlined, size: 32), 'Productos\n Enviados'),
+        _step(2, const Icon(Icons.payments_outlined, size: 32), 'Pago de\n cuotas'),
         _step(3, const Icon(Icons.verified_user_outlined, size: 32), 'Verificación\n por Paklan'),
         _step(4, _svg(AppVectors.finish), 'Trato\n Completado'),
       ],

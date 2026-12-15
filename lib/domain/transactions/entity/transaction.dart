@@ -15,6 +15,7 @@ class TransactionEntity {
   String ? sellerId;
   String ? typeOfDeal;
   String ? buyerId;
+  Map<String, dynamic> ? feeBreakdown;
 
   TransactionEntity({
     required this.name,
@@ -32,5 +33,6 @@ class TransactionEntity {
     this.fee,
     this.sellerId,
     this.buyerId,
+    this.feeBreakdown,
   });
 }

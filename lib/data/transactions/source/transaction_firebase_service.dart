@@ -116,14 +116,8 @@ Stream<QuerySnapshot<Map<String, dynamic>>> getTransactions() {
   @override
   Future<Either> createTransaction(NewTransactionModel newTransaction) async{
     try{
-    double transactionAmount = double.parse(newTransaction.amount!);
-    String fee;
-    if (transactionAmount < 220){
-      fee = '30';
-    }
-    else{
-      fee = (transactionAmount * 0.07).truncateToDouble().toStringAsFixed(2);
-    }
+    // Real fee (shipping + IVA + Paklan) is calculated server-side after creation.
+    const String fee = '0.00';
     List<String> urls;
     if (newTransaction.images == null || newTransaction.images!.isEmpty) {
       urls = newTransaction.imageUrls ?? [];

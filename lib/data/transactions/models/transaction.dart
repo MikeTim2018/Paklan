@@ -18,6 +18,7 @@ class TransactionModel {
   String ? sellerId;
   String ? buyerId;
   String ? typeOfDeal;
+  Map<String, dynamic> ? feeBreakdown;
 
   TransactionModel({
     required this.name,
@@ -35,6 +36,7 @@ class TransactionModel {
     this.fee,
     this.sellerId,
     this.buyerId,
+    this.feeBreakdown,
   });
 
 
@@ -55,6 +57,7 @@ Map<String, dynamic> toMap() {
       'sellerId': sellerId,
       'typeOfDeal': typeOfDeal,
       'buyerId': buyerId,
+      'feeBreakdown': feeBreakdown,
     };
   }
 
@@ -75,6 +78,7 @@ Map<String, dynamic> toMap() {
       sellerId: map['members']['sellerId'],
       buyerId: map['members']['buyerId'],
       typeOfDeal: map['typeOfDeal'] as String,
+      feeBreakdown: map['feeBreakdown'] is Map ? Map<String, dynamic>.from(map['feeBreakdown']) : null,
     );
   }
   
@@ -101,7 +105,8 @@ extension UserXModel on TransactionModel {
       typeOfDeal: typeOfDeal,
       fee: fee,
       sellerId: sellerId,
-      buyerId: buyerId
+      buyerId: buyerId,
+      feeBreakdown: feeBreakdown,
     );
   }
 }

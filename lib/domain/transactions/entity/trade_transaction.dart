@@ -15,8 +15,8 @@ class TradeTransactionEntity {
   final String? exchangeId;
   final bool traderAConfirmation;
   final bool traderBConfirmation;
-  final bool traderASent;
-  final bool traderBSent;
+  final bool traderAPaid;
+  final bool traderBPaid;
 
   TradeTransactionEntity({
     required this.transactionId,
@@ -35,7 +35,7 @@ class TradeTransactionEntity {
     this.exchangeId,
     this.traderAConfirmation = false,
     this.traderBConfirmation = false,
-    this.traderASent = false,
-    this.traderBSent = false,
+    this.traderAPaid = false,
+    this.traderBPaid = false,
   });
 }

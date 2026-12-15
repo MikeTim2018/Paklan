@@ -123,6 +123,7 @@ class _Dashboard extends StatelessWidget {
           months: _monthStarts,
           values: _byMonth(paidOut, (p) => p.sellerAmount, (p) => p.updatedAt),
         ),
+        SizedBox(height: 35),
       ],
     );
   }

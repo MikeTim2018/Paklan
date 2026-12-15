@@ -23,7 +23,7 @@ class TradeTransactionModel {
         exchangeId: map['exchangeId'] as String?,
         traderAConfirmation: map['traderAConfirmation'] ?? false,
         traderBConfirmation: map['traderBConfirmation'] ?? false,
-        traderASent: map['traderASent'] ?? false,
-        traderBSent: map['traderBSent'] ?? false,
+        traderAPaid: map['traderAPaid'] ?? false,
+        traderBPaid: map['traderBPaid'] ?? false,
       );
 }

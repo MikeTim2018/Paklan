@@ -23,6 +23,8 @@ class _AdminReleaseDetailState extends State<AdminReleaseDetail> {
     super.dispose();
   }
 
+  bool get _tradeHasMoney => widget.item.isTrade && (double.tryParse(widget.item.amount) ?? 0) > 0;
+
   Future<void> _release() async {
     final comment = _comment.text.trim();
     if (comment.length < 3) {
@@ -32,12 +34,15 @@ class _AdminReleaseDetailState extends State<AdminReleaseDetail> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Liberar pago'),
-        content: Text(
-            'Se transferirá \$${widget.item.amount} mxn a ${widget.item.sellerName}. Esta acción no se puede deshacer.'),
+        title: Text(widget.item.isTrade ? 'Completar trueque' : 'Liberar pago'),
+        content: Text(widget.item.isTrade
+            ? (_tradeHasMoney
+                ? 'Se transferirán \$${widget.item.amount} mxn a ${widget.item.sellerName} y el trueque se completará. Esta acción no se puede deshacer.'
+                : 'El trueque se marcará como completado para ambas partes. Esta acción no se puede deshacer.')
+            : 'Se transferirá \$${widget.item.amount} mxn a ${widget.item.sellerName}. Esta acción no se puede deshacer.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancelar')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Liberar')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: Text(widget.item.isTrade ? 'Completar' : 'Liberar')),
         ],
       ),
     );
@@ -50,10 +55,14 @@ class _AdminReleaseDetailState extends State<AdminReleaseDetail> {
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
     try {
-      await _service.releaseDeal(widget.item.transactionId, comment);
+      if (widget.item.isTrade) {
+        await _service.completeTrade(widget.item.transactionId, comment);
+      } else {
+        await _service.releaseDeal(widget.item.transactionId, comment);
+      }
       widget.onReleased();
-      messenger.showSnackBar(const SnackBar(
-        content: Text('Trato marcado como "Liberar"'),
+      messenger.showSnackBar(SnackBar(
+        content: Text(widget.item.isTrade ? (_tradeHasMoney ? 'Trueque verificado, liberando dinero' : 'Trueque marcado como "Completado"') : 'Trato marcado como "Liberar"'),
         behavior: SnackBarBehavior.floating,
       ));
       navigator.pop();
@@ -93,10 +102,14 @@ class _AdminReleaseDetailState extends State<AdminReleaseDetail> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _row('Vendedor', item.sellerName),
-            _row('Comprador', item.buyerName),
-            _row('Monto', '\$${item.amount} mxn'),
-            _row('Comisión', '\$${item.fee} mxn'),
+            _row('Tipo', item.isTrade ? 'Trueque' : 'Compra / venta'),
+            _row(item.isTrade ? 'Participante A' : 'Vendedor', item.sellerName),
+            _row(item.isTrade ? 'Participante B' : 'Comprador', item.buyerName),
+            if (!item.isTrade) ...[
+              _row('Monto', '\$${item.amount} mxn'),
+              _row('Comisión', '\$${item.fee} mxn'),
+            ] else if (_tradeHasMoney)
+              _row('Dinero a transferir', '\$${item.amount} mxn'),
             _row('Estado', item.isReleased ? 'Liberado' : 'Pendiente de verificación'),
             _row('ID', item.transactionId),
             if (item.dealDetails.isNotEmpty) _row('Detalles', item.dealDetails),
@@ -124,7 +137,7 @@ class _AdminReleaseDetailState extends State<AdminReleaseDetail> {
                 style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
                 child: _loading
                     ? const SizedBox(height: 22, width: 22, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Text('Liberar'),
+                    : Text(item.isTrade ? 'Verificado / Completar' : 'Liberar'),
               ),
             ],
           ],

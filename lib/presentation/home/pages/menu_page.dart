@@ -4,11 +4,13 @@ import 'package:paklan/common/helper/navigator/app_navigator.dart';
 import 'package:paklan/common/widgets/appbar/app_bar.dart';
 import 'package:paklan/data/admin/source/admin_service.dart';
 import 'package:paklan/presentation/admin/pages/admin_home.dart';
+import 'package:paklan/presentation/documents/pages/my_documents_page.dart';
 import 'package:paklan/presentation/home/bloc/user_info_display_cubit.dart';
 import 'package:paklan/presentation/home/bloc/user_info_display_state.dart';
 import 'package:paklan/presentation/notifications/pages/notification_center.dart';
 import 'package:paklan/presentation/payments/pages/payments_page.dart';
 import 'package:paklan/presentation/profile/pages/profile_home.dart';
+import 'package:paklan/presentation/terms/pages/terms_page.dart';
 import 'package:paklan/presentation/transactions/pages/transaction_history.dart';
 
 class MenuPage extends StatefulWidget {
@@ -30,12 +32,14 @@ class _MenuPageState extends State<MenuPage> {
           _option(context, Icons.person_outline, 'Perfil', const ProfileHome()),
           _notificationsOption(context),
           _option(context, Icons.payments_outlined, 'Pagos', const PaymentsPage()),
+          _option(context, Icons.description_outlined, 'Mis Documentos', const MyDocumentsPage()),
           _option(context, Icons.history, 'Transacciones pasadas',
               _SubPage(title: 'Transacciones pasadas', child: TransactionHistory())),
           _option(context, Icons.star_outline, 'Reseñas',
               const _SubPage(title: 'Reseñas', child: _ComingSoon('Aún no tienes reseñas'))),
           _option(context, Icons.help_outline, 'Ayuda',
               const _SubPage(title: 'Ayuda', child: _ComingSoon('Próximamente centro de ayuda'))),
+          _option(context, Icons.gavel_outlined, 'Términos y condiciones', const TermsPage()),
           FutureBuilder<String>(
             future: _role,
             builder: (context, snapshot) {

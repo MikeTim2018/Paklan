@@ -524,7 +524,7 @@ class _InSearchOfDetailState extends State<InSearchOfDetail> {
                                                           style: TextStyle(fontSize: 15, overflow: TextOverflow.ellipsis, decoration: TextDecoration.underline),
                                                           ),
                                                                                          ),
-                                                    Text("(${buyerProfileEntity.totalRatingSum})", style: TextStyle(fontSize: 15, overflow: TextOverflow.ellipsis),),
+                                                    Text("(${buyerProfileEntity.totalRatingCount})", style: TextStyle(fontSize: 15, overflow: TextOverflow.ellipsis),),
                                                  ],
                                                ),
                                               SizedBox(height: 5,),

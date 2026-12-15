@@ -139,12 +139,37 @@ class StripeService {
 
   /// Pays a deal: the server computes the amount from the deal itself, the
   /// buyer pays through the PaymentSheet and the server verifies the result.
-  Future<void> payDeal(String transactionId) async {
+  Future<void> payDeal(String transactionId) =>
+      _payWithSheet('create_deal_payment_intent', 'confirm_deal_payment', transactionId);
+
+  /// Pays the current user's share of a trade (shipping + Paklan fee, plus the
+  /// money offered when the user is the one adding money).
+  Future<void> payTrade(String transactionId) =>
+      _payWithSheet('create_trade_payment_intent', 'confirm_trade_payment', transactionId);
+
+  /// QR payload the buyer shows to the seller (paid in-person deals only).
+  Future<String> getDealQr(String transactionId) async {
+    try {
+      final result = await _functions.httpsCallable('get_deal_qr').call({'transactionId': transactionId});
+      return (result.data as Map)['payload'] as String;
+    } on FirebaseFunctionsException catch (e) {
+      throw StripePaymentException(e.message ?? 'No se pudo generar el código QR');
+    }
+  }
+
+  /// Seller side: redeems the scanned QR, which releases the funds.
+  Future<void> redeemDealQr(String payload) async {
+    try {
+      await _functions.httpsCallable('redeem_deal_qr').call({'payload': payload});
+    } on FirebaseFunctionsException catch (e) {
+      throw StripePaymentException(e.message ?? 'No se pudo validar el código QR');
+    }
+  }
+
+  Future<void> _payWithSheet(String createFn, String confirmFn, String transactionId) async {
     final Map<String, dynamic> intent;
     try {
-      final result = await _functions
-          .httpsCallable('create_deal_payment_intent')
-          .call({'transactionId': transactionId});
+      final result = await _functions.httpsCallable(createFn).call({'transactionId': transactionId});
       intent = Map<String, dynamic>.from(result.data as Map);
       if (intent['alreadyPaid'] == true) return;
     } on FirebaseFunctionsException catch (e) {
@@ -171,9 +196,7 @@ class StripeService {
     }
 
     try {
-      final result = await _functions
-          .httpsCallable('confirm_deal_payment')
-          .call({'transactionId': transactionId});
+      final result = await _functions.httpsCallable(confirmFn).call({'transactionId': transactionId});
       if (result.data['paid'] != true) {
         throw StripePaymentException(
             'Tu pago sigue en proceso, te avisaremos cuando se confirme.');

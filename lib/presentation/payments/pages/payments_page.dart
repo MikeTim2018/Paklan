@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:paklan/common/widgets/appbar/app_bar.dart';
-import 'package:paklan/presentation/home/pages/settings.dart';
 import 'package:paklan/presentation/payments/pages/payments_dashboard.dart';
+import 'package:paklan/presentation/payments/pages/stripe_accounts_tab.dart';
 
 class PaymentsPage extends StatelessWidget {
   const PaymentsPage({super.key});
@@ -25,7 +25,7 @@ class PaymentsPage extends StatelessWidget {
               child: TabBarView(
                 children: [
                   const PaymentsDashboard(),
-                  Settings(embedded: true),
+                  StripeAccountsTab(),
                 ],
               ),
             ),

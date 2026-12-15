@@ -454,7 +454,6 @@ Widget transactionTile(List<dynamic> status, int index, String user, context) {
                            Center(
                              child: Text(
                                '\$${(double.parse(status[index].amount!) + double.parse(status[index].fee!))
-                                   .truncateToDouble()
                                    .toStringAsFixed(2)
                                    .replaceAllMapped(RegExp(r'(\d{1,2})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]},')} ',
                                style: const TextStyle(

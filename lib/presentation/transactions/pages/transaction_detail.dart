@@ -23,6 +23,7 @@ import 'package:paklan/domain/auth/entity/user.dart';
 import 'package:paklan/domain/common/entity/buyer.dart';
 import 'package:paklan/domain/common/entity/seller.dart';
 import 'package:paklan/domain/common/usecases/get_buyer_profile.dart';
+import 'package:paklan/domain/common/usecases/get_seller_profile.dart';
 import 'package:paklan/domain/common/usecases/get_user_info.dart';
 import 'package:paklan/domain/transactions/entity/status.dart';
 import 'package:paklan/domain/transactions/entity/transaction.dart';
@@ -32,6 +33,7 @@ import 'package:paklan/presentation/payments/pages/payment.dart';
 import 'package:paklan/presentation/payments/pages/seller_onboarding_screen.dart';
 import 'package:paklan/presentation/transactions/bloc/stepper_selection_cubit.dart';
 import 'package:paklan/presentation/transactions/widgets/cancel_deal.dart';
+import 'package:paklan/presentation/transactions/widgets/in_person_qr.dart';
 import 'package:paklan/presentation/transactions/widgets/rating.dart';
 import 'package:paklan/presentation/transactions/widgets/rating_buyer.dart';
 import 'package:paklan/service_locator.dart';
@@ -53,6 +55,11 @@ class _TransactionDetailState extends State<TransactionDetail> {
   late final Stream<DocumentSnapshot<Map<String, dynamic>>> _buyerSellerProfileStream;
   late final Stream<DocumentSnapshot<Map<String, dynamic>>> _userProfileStream;
   late var _combinedStreams;
+  static bool _hasRating(Map<String, dynamic> doc, String ratingKey, String messageKey) {
+    final messages = doc[messageKey];
+    return doc[ratingKey] != null || (messages is List && messages.isNotEmpty);
+  }
+
   bool _sellerRated = false;
   bool _buyerRated = false;
   late var isSeller;
@@ -97,7 +104,7 @@ class _TransactionDetailState extends State<TransactionDetail> {
     );
     }
     else {
-     _buyerSellerProfileStream = sl<GetBuyerProfileUseCase>().call(
+     _buyerSellerProfileStream = sl<GetSellerProfileUseCase>().call(
       params: widget.transaction.sellerId,
     );
 
@@ -237,8 +244,8 @@ class _TransactionDetailState extends State<TransactionDetail> {
                     ).toEntity()
                   ).toList()[0];
                   final statusDocs = state.data![0].docs;
-                  _sellerRated = statusDocs.any((d) => (d.data() as Map<String, dynamic>)['sellerRating'] != null);
-                  _buyerRated = statusDocs.any((d) => (d.data() as Map<String, dynamic>)['buyerRating'] != null);
+                  _sellerRated = statusDocs.any((d) => _hasRating(d.data() as Map<String, dynamic>, 'sellerRating', 'completedRatingMessageForSeller'));
+                  _buyerRated = statusDocs.any((d) => _hasRating(d.data() as Map<String, dynamic>, 'buyerRating', 'completedRatingMessageForBuyer'));
                   UserEntity buyerSellerEntityUser = UserModel.fromMap(
                           state.data![2].data()! as Map<String, dynamic>)
                       .toEntity();
@@ -299,7 +306,7 @@ class _TransactionDetailState extends State<TransactionDetail> {
                       return SingleChildScrollView(
                         child: Column(
                           children: [
-                            StepperDeal(),
+                            StepperDeal(inPerson: widget.transaction.typeOfDeal == 'En persona'),
                               SizedBox(height: 10,),
                             Padding(
                     padding: const EdgeInsets.all(12.0),
@@ -596,7 +603,7 @@ class _TransactionDetailState extends State<TransactionDetail> {
                                                           style: TextStyle(fontSize: 15, overflow: TextOverflow.ellipsis, decoration: TextDecoration.underline),
                                                           ),
                                                                                          ),
-                                                    Text("(${buyerSellerProfileEntity.totalRatingSum})", style: TextStyle(fontSize: 15, overflow: TextOverflow.ellipsis),),
+                                                    Text("(${buyerSellerProfileEntity.totalRatingCount})", style: TextStyle(fontSize: 15, overflow: TextOverflow.ellipsis),),
                                                  ],
                                                ),
                                               SizedBox(height: 5,),
@@ -701,7 +708,7 @@ class _TransactionDetailState extends State<TransactionDetail> {
                     Row(
                      children: [
                        Text(
-                         "Total a pagar: \$${(transactionAmount + double.parse(widget.transaction.fee!)).truncateToDouble().toStringAsFixed(2).replaceAllMapped(RegExp(r'(\d{1,2})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]},')} mxn",
+                         "Total a pagar: \$${(transactionAmount + double.parse(widget.transaction.fee!)).toStringAsFixed(2).replaceAllMapped(RegExp(r'(\d{1,2})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]},')} mxn",
                          style: const TextStyle(
                            fontSize: 18,
                            fontWeight: FontWeight.bold,
@@ -729,9 +736,9 @@ class _TransactionDetailState extends State<TransactionDetail> {
                                      ),
                                      const SizedBox(height: 12),
                                      
-                                     // Breakdown 2: Commission Fee
+                                     // Breakdown 2: shipping, IVA and Paklan fee
                                      Text(
-                                       "• Comisión Paklan: \$${widget.transaction.fee!.replaceAllMapped(RegExp(r'(\d{1,2})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]},')} mxn\n  (IVA incluido)",
+                                       _feeBreakdownText(widget.transaction),
                                        style: const TextStyle(fontSize: 16, color: Colors.black87),
                                      ),
                                    ],
@@ -804,8 +811,25 @@ class _TransactionDetailState extends State<TransactionDetail> {
   }
 
 
+String _feeBreakdownText(TransactionEntity t) {
+  String money(num v) => '\$${v.toStringAsFixed(2)} mxn';
+  final b = t.feeBreakdown;
+  if (b == null) {
+    return "• Comisión Paklan: ${money(double.tryParse(t.fee ?? '') ?? 0)}";
+  }
+  final shipping = (b['shipping'] ?? 0) as num;
+  final ivaPct = ((b['ivaRate'] ?? 0.16) as num) * 100;
+  final lines = <String>[
+    if (shipping > 0) "• Envío: ${money(shipping)}",
+    "• IVA (${ivaPct.toStringAsFixed(0)}%): ${money((b['iva'] ?? 0) as num)}",
+    "• Comisión Paklan (10%, Stripe incluido): ${money((b['paklan'] ?? 0) as num)}",
+  ];
+  return lines.join('\n');
+}
+
 Widget actions(BuildContext context, StatusEntity state, String currentUserId, TransactionEntity transaction){
   final String currentUser = currentUserId == state.buyerId ? 'Comprador' : 'Vendedor';
+  final bool inPerson = transaction.typeOfDeal == 'En persona';
   if(state.cancelled!){
     return Padding(
       padding: const EdgeInsets.all(15.0),
@@ -822,7 +846,11 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
       child: Column(
         children: [
           Text(
-            currentUser == 'Comprador'
+            inPerson
+                ? (currentUser == 'Comprador'
+                    ? "La entrega en persona fue confirmada y el pago fue liberado al vendedor. El trato quedó completado."
+                    : "La entrega en persona fue confirmada y el pago fue transferido a tu cuenta. El trato quedó completado.")
+                : currentUser == 'Comprador'
                 ? "Paklan verificó los productos y el pago fue liberado al vendedor. El trato quedó completado."
                 : "Paklan verificó tus productos y el pago fue transferido a tu cuenta. El trato quedó completado.",
             textAlign: TextAlign.center,
@@ -836,7 +864,7 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
             SizedBox(height: 10,),
             ElevatedButton(
               style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
-              child: Text("Configurar cuenta de cobro"),
+              child: Text("Configurar cuenta de cobro", style: TextStyle(color: Colors.white),),
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
               ),
@@ -852,7 +880,11 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
       child: Column(
         children: [
           Text(
-            currentUser == 'Comprador'
+            inPerson
+                ? (currentUser == 'Comprador'
+                    ? "Entrega confirmada. Estamos liberando el pago al vendedor."
+                    : "Entrega confirmada. Estamos transfiriendo el pago a tu cuenta de cobro; si aún no la has configurado, hazlo para recibir el dinero.")
+                : currentUser == 'Comprador'
                 ? "Paklan verificó los productos. Estamos liberando el pago al vendedor."
                 : "Paklan verificó tus productos. Estamos transfiriendo el pago a tu cuenta de cobro; si aún no la has configurado, hazlo para recibir el dinero.",
             textAlign: TextAlign.center,
@@ -862,7 +894,53 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
             SizedBox(height: 10,),
             ElevatedButton(
               style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
-              child: Text("Configurar cuenta de cobro"),
+              child: Text("Configurar cuenta de cobro", style: TextStyle(color: Colors.white),),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+  if(state.paymentTransferred! && inPerson){
+    return Padding(
+      padding: const EdgeInsets.all(15.0),
+      child: Column(
+        children: [
+          Text(
+            currentUser == 'Comprador'
+                ? "Tu pago está resguardado por Paklan. Cuando recibas el producto en persona, muestra este código QR al vendedor para liberar el pago."
+                : "El pago está resguardado por Paklan. Entrega el producto y escanea el código QR del comprador para recibir el pago.",
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16),
+          ),
+          SizedBox(height: 12,),
+          if (currentUser == 'Comprador')
+            BuyerReleaseQr(transactionId: transaction.transactionId!)
+          else ...[
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryButton,
+                minimumSize: Size(200, 50),
+              ),
+              icon: Icon(Icons.qr_code_scanner, color: Colors.white),
+              label: Text("Escanear QR", style: TextStyle(color: Colors.white),),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<bool>(builder: (_) => const ScanReleaseQrPage()),
+              ),
+            ),
+            SizedBox(height: 10,),
+            Text(
+              "Para recibir el dinero necesitas una cuenta de cobro.",
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, color: Colors.black54),
+            ),
+            SizedBox(height: 10,),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
+              child: Text("Configurar cuenta de cobro", style: TextStyle(color: Colors.white),),
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
               ),
@@ -894,7 +972,7 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
             SizedBox(height: 10,),
             ElevatedButton(
               style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
-              child: Text("Configurar cuenta de cobro"),
+              child: Text("Configurar cuenta de cobro", style: TextStyle(color: Colors.white),),
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
               ),
@@ -1227,8 +1305,10 @@ Builder calificarVendedor(BuildContext mainContext, StatusEntity state) {
 
 
 class StepperDeal extends StatelessWidget {
+  final bool inPerson;
   const StepperDeal({
     super.key,
+    this.inPerson = false,
   });
 
   @override
@@ -1324,8 +1404,8 @@ class StepperDeal extends StatelessWidget {
             opacity: context.read<StepperSelectionCubit>().selectedIndex >= 3 ? 1 : 0.3,
             child: const Icon(Icons.verified_user_outlined, size: 32),
           ),
-          customTitle: const Text(
-            "Verificación\n por Paklan",
+          customTitle: Text(
+            inPerson ? "Entrega\n en persona" : "Verificación\n por Paklan",
             maxLines: 2,
             textAlign: TextAlign.center,
             style: TextStyle(
