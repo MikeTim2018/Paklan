@@ -85,10 +85,18 @@ service cloud.firestore {
     match /sellers/{id} {
       allow read: if signedIn();
       allow write: if false;
+      match /reviews/{reviewId} {
+        allow read: if signedIn();
+        allow write: if false;
+      }
     }
     match /buyers/{id} {
       allow read: if signedIn();
       allow write: if false;
+      match /reviews/{reviewId} {
+        allow read: if signedIn();
+        allow write: if false;
+      }
     }
     match /sellerStats/{id} {
       allow read, write: if false;

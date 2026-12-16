@@ -493,6 +493,29 @@ def _log_transaction_notification(user_id, title, body, transaction_id, status, 
         print(f"Error logging notification for {user_id}: {e}")
 
 
+def _display_name(user_snap) -> str:
+    return ((user_snap.to_dict() or {}).get("displayName") or "") if user_snap.exists else ""
+
+
+def _review_doc(tx_data: dict, transaction_id: str, status_id: str, role: str, rating: int,
+                messages, rater_id, rater_name: str, created_at) -> dict:
+    """History entry stored under sellers/{uid}/reviews or buyers/{uid}/reviews."""
+    images = tx_data.get("images") or []
+    return {
+        "role": role,
+        "rating": rating,
+        "messages": list(messages or []),
+        "raterId": rater_id,
+        "raterName": rater_name,
+        "transactionId": transaction_id,
+        "statusId": status_id,
+        "dealName": tx_data.get("name", ""),
+        "dealImage": images[0] if images else "",
+        "typeOfDeal": tx_data.get("typeOfDeal", ""),
+        "createdAt": created_at,
+    }
+
+
 @firestore_fn.on_document_created(max_instances=40, document="transactions/{transactionId}/status/{statusId}", region=SupportedRegion.US_CENTRAL1) #min_instances=5 costs $35.25 dollars monthly to keep warm in production only to fasten responses on deals
 def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None]) -> None:
     """
@@ -540,6 +563,14 @@ def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot 
         if buyer_rating is not None and "buyerId" in members:
             buyer_ref = db.collection("buyers").document(members["buyerId"])
             buyer_snap = buyer_ref.get(transaction=transaction_db)
+        # Names shown in the review history (the rater is the opposite party)
+        seller_rater_name = buyer_rater_name = ""
+        if seller_rating is not None and "buyerId" in members:
+            seller_rater_name = _display_name(
+                db.collection("users").document(members["buyerId"]).get(transaction=transaction_db))
+        if buyer_rating is not None and "sellerId" in members:
+            buyer_rater_name = _display_name(
+                db.collection("users").document(members["sellerId"]).get(transaction=transaction_db))
         
         # Verify if this specific status update was already calculated (Idempotency check)
         processed_ratings = tx_data.get("processedRatings", {})
@@ -587,6 +618,9 @@ def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot 
                 "updatedDate": server_timestamp,
                 "transactionId": transaction_id
             }, merge=True)
+            transaction_db.set(seller_ref.collection("reviews").document(status_id), _review_doc(
+                tx_data, transaction_id, status_id, "seller", int(seller_rating),
+                seller_rating_message, members.get("buyerId"), seller_rater_name, server_timestamp))
             
         # Aggregate Buyer Stats
         if buyer_snap is not None:
@@ -606,6 +640,9 @@ def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot 
                 "updatedDate": server_timestamp,
                 "transactionId": transaction_id
             }, merge=True)
+            transaction_db.set(buyer_ref.collection("reviews").document(status_id), _review_doc(
+                tx_data, transaction_id, status_id, "buyer", int(buyer_rating),
+                buyer_rating_message, members.get("sellerId"), buyer_rater_name, server_timestamp))
             
         # Flag this status_id as processed inside the transaction parent to guarantee idempotency
         transaction_db.update(tx_ref, {
@@ -3135,3 +3172,45 @@ def admin_delete_post(req: https_fn.CallableRequest) -> dict:
     except Exception as e:
         print(f"Post {post_id} deleted but notifying {owner_id} failed: {e}")
     return {"success": True}
+
+
+@https_fn.on_call(max_instances=2, memory=512, timeout_sec=540, region=REGION)
+def admin_backfill_reviews(req: https_fn.CallableRequest) -> dict:
+    """One-off: copies ratings already stored in status docs into the reviews history."""
+    _require_admin(req, owner_only=True)
+    created = 0
+    tx_cache: dict = {}
+    user_cache: dict = {}
+
+    def tx_of(tid: str) -> dict:
+        if tid not in tx_cache:
+            tx_cache[tid] = (db.collection("transactions").document(tid).get().to_dict() or {})
+        return tx_cache[tid]
+
+    def name_of(uid: str) -> str:
+        if uid not in user_cache:
+            user_cache[uid] = _display_name(db.collection("users").document(uid).get())
+        return user_cache[uid]
+
+    for snap in db.collection_group("status").stream():
+        d = snap.to_dict() or {}
+        if d.get("sellerRating") is None and d.get("buyerRating") is None:
+            continue
+        tid = snap.reference.parent.parent.id
+        tx = tx_of(tid)
+        members = tx.get("members") or {}
+        created_at = d.get("creationDate") or d.get("updatedDate") or firestore.SERVER_TIMESTAMP
+        for role, rating_key, msg_key, owner_key, rater_key, coll in (
+            ("seller", "sellerRating", "completedRatingMessageForSeller", "sellerId", "buyerId", "sellers"),
+            ("buyer", "buyerRating", "completedRatingMessageForBuyer", "buyerId", "sellerId", "buyers"),
+        ):
+            if d.get(rating_key) is None or not members.get(owner_key):
+                continue
+            ref = db.collection(coll).document(members[owner_key]).collection("reviews").document(snap.id)
+            if ref.get().exists:
+                continue
+            rater_id = members.get(rater_key)
+            ref.set(_review_doc(tx, tid, snap.id, role, int(d[rating_key]), d.get(msg_key),
+                                rater_id, name_of(rater_id) if rater_id else "", created_at))
+            created += 1
+    return {"created": created}

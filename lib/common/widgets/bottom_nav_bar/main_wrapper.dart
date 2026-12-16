@@ -8,7 +8,6 @@ import 'package:paklan/common/helper/navigator/app_navigator.dart';
 import 'package:paklan/common/helper/stream_provider/app_stream_provider.dart';
 import 'package:paklan/core/configs/theme/app_colors.dart';
 import 'package:paklan/presentation/documents/widgets/tax_document_hint.dart';
-import 'package:paklan/presentation/home/pages/settings.dart' as home_settings;
 import 'package:paklan/presentation/in_search_of/pages/in_search_of_home.dart';
 import 'package:paklan/presentation/sell/pages/sell_home.dart';
 import 'package:paklan/presentation/exchange/pages/exchange_home.dart';

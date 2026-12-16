@@ -64,6 +64,7 @@ class _InSearchOfHomeState extends State<InSearchOfHome>
       ],
       child: Scaffold(
         appBar: BasicAppbar(
+          backgroundColor: AppColors.primary,
           height: 110,
           title: SizedBox(
             width: MediaQuery.sizeOf(context).width * 0.96,
@@ -513,30 +514,6 @@ Widget isoTile(List<InSearchOfEntity> status, int index, String user, context) {
                             );
                           },
                         ),
-                  ),
-                  Positioned(
-                    top: 8,
-                    child: Container(
-                      width: 90,
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        color: AppColors.secondBackground,
-                        boxShadow: const [
-                          BoxShadow(color: Colors.black26, blurRadius: 4, offset: Offset(0, 2))
-                        ],
-                      ),
-                      child: Text(
-                        "Se busca",
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Colors.black87,
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 1.0,
-                        ),
-                      ),
-                    ),
                   ),
                   Positioned(
                     bottom: 8,

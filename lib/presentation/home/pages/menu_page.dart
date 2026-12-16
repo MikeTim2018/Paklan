@@ -11,6 +11,7 @@ import 'package:paklan/presentation/my_posts/pages/my_posts_page.dart';
 import 'package:paklan/presentation/notifications/pages/notification_center.dart';
 import 'package:paklan/presentation/payments/pages/payments_page.dart';
 import 'package:paklan/presentation/profile/pages/profile_home.dart';
+import 'package:paklan/presentation/reviews/pages/reviews_page.dart';
 import 'package:paklan/presentation/terms/pages/terms_page.dart';
 import 'package:paklan/presentation/transactions/pages/transaction_history.dart';
 import 'package:paklan/presentation/wishlist/pages/wishlist_page.dart';
@@ -39,8 +40,7 @@ class _MenuPageState extends State<MenuPage> {
           _option(context, Icons.description_outlined, 'Mis Documentos', const MyDocumentsPage()),
           _option(context, Icons.history, 'Transacciones pasadas',
               _SubPage(title: 'Transacciones pasadas', child: TransactionHistory())),
-          _option(context, Icons.star_outline, 'Reseñas',
-              const _SubPage(title: 'Reseñas', child: _ComingSoon('Aún no tienes reseñas'))),
+          _option(context, Icons.star_outline, 'Reseñas', const ReviewsPage()),
           _option(context, Icons.help_outline, 'Ayuda',
               const _SubPage(title: 'Ayuda', child: _ComingSoon('Próximamente centro de ayuda'))),
           _option(context, Icons.gavel_outlined, 'Términos y condiciones', const TermsPage()),
