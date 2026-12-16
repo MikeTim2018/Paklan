@@ -6,4 +6,8 @@ class GetSellPostsUseCase {
   Stream<QuerySnapshot<Map<String, dynamic>>> call({dynamic params}) {
     return sl<SellRepository>().getSellPosts();
   }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> nextPage(DocumentSnapshot after) {
+    return sl<SellRepository>().getSellPostsAfter(after);
+  }
 }

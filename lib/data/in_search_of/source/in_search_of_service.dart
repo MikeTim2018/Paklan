@@ -10,6 +10,7 @@ import 'package:paklan/data/transactions/models/transaction.dart';
 
 abstract class InSearchOfService{
   Stream<QuerySnapshot<Map<String, dynamic>>> getISOPosts();
+  Stream<QuerySnapshot<Map<String, dynamic>>> getISOPostsAfter(DocumentSnapshot after);
   Future<Either> getISOPost(String searchVal);
   Future<Either> createISOPost(InSearchOfModel inSearchOfPost);
   Map<String,dynamic> getTransaction(TransactionModel transaction);
@@ -28,6 +29,20 @@ class InSearchOfServiceImpl extends InSearchOfService{
            )
     )
     .orderBy("expirationDate", descending: false)
+    .limit(200)
+    .snapshots();
+  }
+
+  @override
+  Stream<QuerySnapshot<Map<String, dynamic>>> getISOPostsAfter(DocumentSnapshot after) {
+    return FirebaseFirestore.instance.collection('ISOPosts').where(
+           Filter.or(
+           Filter("status", isEqualTo: "En busca"),
+           Filter("status", isEqualTo: "En proceso"),
+           )
+    )
+    .orderBy("expirationDate", descending: false)
+    .startAfterDocument(after)
     .limit(200)
     .snapshots();
   }

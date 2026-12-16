@@ -13,6 +13,12 @@ class ExchangeRepositoryImpl extends ExchangeRepository{
     Stream<QuerySnapshot<Map<String, dynamic>>> transactions = sl<ExchangeService>().getExchangePosts();
     return transactions;
   }
+
+  @override
+  Stream<QuerySnapshot<Map<String, dynamic>>> getExchangePostsAfter(DocumentSnapshot after) {
+    Stream<QuerySnapshot<Map<String, dynamic>>> transactions = sl<ExchangeService>().getExchangePostsAfter(after);
+    return transactions;
+  }
   
   @override
   Future<Either> getExchangePost(String searchVal) async{

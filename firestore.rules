@@ -67,6 +67,18 @@ service cloud.firestore {
         allow read: if signedIn() && me() == userId;
         allow write: if false;
       }
+
+      // Saved posts; the owner adds and removes their own entries.
+      match /wishlist/{itemId} {
+        allow read, delete: if signedIn() && me() == userId;
+        allow create: if signedIn() && me() == userId
+          && request.resource.data.keys().hasOnly(
+              ['kind', 'postId', 'name', 'imageUrl', 'subtitle', 'ownerName', 'createdAt'])
+          && request.resource.data.kind in ['sell', 'iso', 'trade']
+          && itemId == request.resource.data.kind + '_' + request.resource.data.postId
+          && request.resource.data.createdAt == request.time;
+        allow update: if false;
+      }
     }
 
     // Written only by functions.

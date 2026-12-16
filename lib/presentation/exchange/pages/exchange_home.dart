@@ -3,11 +3,16 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:paklan/common/helper/navigator/app_navigator.dart';
+import 'package:paklan/common/helper/pagination/posts_pager.dart';
+import 'package:paklan/domain/exchange/usecases/get_exchange_posts.dart';
+import 'package:paklan/service_locator.dart';
 import 'package:paklan/common/helper/stream_provider/app_stream_provider.dart';
 import 'package:paklan/common/widgets/appbar/app_bar.dart';
 import 'package:paklan/common/widgets/button/basic_app_button.dart';
 import 'package:paklan/core/configs/assets/app_images.dart';
 import 'package:paklan/core/configs/theme/app_colors.dart';
+import 'package:paklan/data/my_posts/source/my_posts_service.dart';
+import 'package:paklan/presentation/wishlist/widgets/wishlist_button.dart';
 import 'package:paklan/data/exchange/models/exchange.dart';
 import 'package:paklan/domain/exchange/entity/exchange.dart';
 import 'package:paklan/presentation/exchange/bloc/search_exchange_posts_cubit.dart';
@@ -213,6 +218,10 @@ class BuildExchangePosts extends StatefulWidget {  // ✅ Change to StatefulWidg
 
 class _BuildExchangePostsState extends State<BuildExchangePosts> {
   late final ScrollController _scrollController;  // ✅ Create once
+  final PostsPager _pager = PostsPager(
+    pageSize: 200,
+    loadPage: (after) => sl<GetExchangePostsUseCase>().nextPage(after),
+  );
   
   @override
   void initState() {
@@ -222,12 +231,20 @@ class _BuildExchangePostsState extends State<BuildExchangePosts> {
   
   @override
   void dispose() {
+    _pager.dispose();
     _scrollController.dispose();  // ✅ Dispose properly
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _pager,
+      builder: (context, _) => _buildList(context),
+    );
+  }
+
+  Widget _buildList(BuildContext context) {
     return StreamBuilder<QuerySnapshot>(
       stream: widget.exchangePostsStream,
       builder: (context, AsyncSnapshot<QuerySnapshot> state) {
@@ -268,7 +285,9 @@ class _BuildExchangePostsState extends State<BuildExchangePosts> {
           return listNoDeal(context);
         }
         
-        List<ExchangeEntity> listEntities = state.data!.docs.map(
+        final firstPage = state.data!.docs;
+        final allDocs = _pager.merge(firstPage);
+        List<ExchangeEntity> listEntities = allDocs.map(
           (element) => ExchangeModel.fromMap(element.data() as Map<String, dynamic>).toEntity()
         ).toList();
         
@@ -362,10 +381,30 @@ class _BuildExchangePostsState extends State<BuildExchangePosts> {
                   );
                 }
               ),
+              _loadMoreButton(firstPage),
             ],
           ),
         );
       }
+    );
+  }
+
+  Widget _loadMoreButton(List<PostDoc> firstPage) {
+    if (_pager.loading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (!_pager.hasMore(firstPage)) return const SizedBox(height: 16);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Center(
+        child: OutlinedButton(
+          onPressed: () => _pager.loadMore(firstPage),
+          child: const Text('Ver más'),
+        ),
+      ),
     );
   }
 }
@@ -497,6 +536,46 @@ Widget exchangeTile(List<ExchangeEntity> status, int index, String user, context
                           letterSpacing: 1.0,
                         ),
                       ),
+                    ),
+                  ),
+                  Positioned(
+                    bottom: 8,
+                    left: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            status[index].typeOfDeal == 'En persona'
+                                ? Icons.handshake_outlined
+                                : Icons.local_shipping_outlined,
+                            size: 13,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            status[index].typeOfDeal ?? 'Envío',
+                            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: WishlistButton(
+                      kind: PostKind.trade,
+                      postId: status[index].transactionId ?? '',
+                      name: status[index].name ?? '',
+                      imageUrl: (status[index].imageUrls ?? []).isEmpty ? '' : status[index].imageUrls!.first,
+                      subtitle: 'Busca ${(status[index].exchangeProducts ?? []).join(', ')}',
+                      ownerName: status[index].sellerDisplayName ?? '',
                     ),
                   ),
                   if (status[index].imageUrls!.length > 1)

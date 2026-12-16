@@ -6,4 +6,8 @@ class GetIsoPostsUseCase {
   Stream<QuerySnapshot<Map<String, dynamic>>> call({dynamic params}) {
     return sl<InSearchOfRepository>().getISOPosts();
   }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> nextPage(DocumentSnapshot after) {
+    return sl<InSearchOfRepository>().getISOPostsAfter(after);
+  }
 }

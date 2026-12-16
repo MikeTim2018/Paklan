@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:paklan/common/helper/navigator/app_navigator.dart';
 import 'package:paklan/common/widgets/appbar/app_bar.dart';
 import 'package:paklan/data/admin/source/admin_service.dart';
+import 'package:paklan/presentation/admin/pages/admin_posts.dart';
 import 'package:paklan/presentation/admin/pages/admin_release_detail.dart';
 import 'package:paklan/presentation/admin/pages/admin_users.dart';
 
@@ -21,13 +22,14 @@ class _AdminHomeState extends State<AdminHome> {
     return Scaffold(
       appBar: BasicAppbar(
         height: 80,
-        title: Text(_index == 0 ? 'Pendientes de liberar' : 'Usuarios'),
+        title: Text(const ['Pendientes de liberar', 'Usuarios', 'Publicaciones'][_index]),
       ),
       body: IndexedStack(
         index: _index,
         children: [
           const _PendingReleases(),
           AdminUsers(isOwner: widget.role == 'owner'),
+          const AdminPosts(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -36,6 +38,7 @@ class _AdminHomeState extends State<AdminHome> {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.inventory_2_outlined), label: 'Pendientes'),
           NavigationDestination(icon: Icon(Icons.people_outline), label: 'Usuarios'),
+          NavigationDestination(icon: Icon(Icons.storefront_outlined), label: 'Publicaciones'),
         ],
       ),
     );

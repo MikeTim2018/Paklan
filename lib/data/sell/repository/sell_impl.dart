@@ -13,6 +13,12 @@ class SellRepositoryImpl extends SellRepository{
     Stream<QuerySnapshot<Map<String, dynamic>>> transactions = sl<SellService>().getSellPosts();
     return transactions;
   }
+
+  @override
+  Stream<QuerySnapshot<Map<String, dynamic>>> getSellPostsAfter(DocumentSnapshot after) {
+    Stream<QuerySnapshot<Map<String, dynamic>>> transactions = sl<SellService>().getSellPostsAfter(after);
+    return transactions;
+  }
   
   @override
   Future<Either> getSellPost(String searchVal) async{

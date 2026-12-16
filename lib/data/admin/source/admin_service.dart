@@ -103,4 +103,7 @@ class AdminService {
   Future<void> addAdmin(String uid) => _call('admin_add_admin', {'uid': uid});
 
   Future<void> removeAdmin(String uid) => _call('admin_remove_admin', {'uid': uid});
+
+  Future<void> deletePost(String type, String postId, String reason) =>
+      _call('admin_delete_post', {'type': type, 'postId': postId, 'reason': reason});
 }

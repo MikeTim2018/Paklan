@@ -13,6 +13,12 @@ class InSearchOfRepositoryImpl extends InSearchOfRepository{
     Stream<QuerySnapshot<Map<String, dynamic>>> transactions = sl<InSearchOfService>().getISOPosts();
     return transactions;
   }
+
+  @override
+  Stream<QuerySnapshot<Map<String, dynamic>>> getISOPostsAfter(DocumentSnapshot after) {
+    Stream<QuerySnapshot<Map<String, dynamic>>> transactions = sl<InSearchOfService>().getISOPostsAfter(after);
+    return transactions;
+  }
   
   @override
   Future<Either> getISOPost(String searchVal) async{

@@ -5,6 +5,7 @@ import 'package:paklan/data/transactions/models/transaction.dart';
 
 abstract class ExchangeRepository {
   Stream<QuerySnapshot<Map<String, dynamic>>> getExchangePosts();
+  Stream<QuerySnapshot<Map<String, dynamic>>> getExchangePostsAfter(DocumentSnapshot after);
   Future<Either> getExchangePost(String searchVal);
   Future<Either> createExchangePost(ExchangeModel newTransaction);
   Stream<DocumentSnapshot<Map<String, dynamic>>> getExchangePostStream(String transactionId);

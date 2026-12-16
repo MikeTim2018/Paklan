@@ -10,6 +10,7 @@ import 'package:paklan/data/transactions/models/transaction.dart';
 
 abstract class ExchangeService{
   Stream<QuerySnapshot<Map<String, dynamic>>> getExchangePosts();
+  Stream<QuerySnapshot<Map<String, dynamic>>> getExchangePostsAfter(DocumentSnapshot after);
   Future<Either> getExchangePost(String searchVal);
   Future<Either> createExchangePost(ExchangeModel exchangePost);
   Map<String,dynamic> getTransaction(TransactionModel transaction);
@@ -28,6 +29,20 @@ class ExchangeServiceImpl extends ExchangeService{
            )
     )
     .orderBy("expirationDate", descending: false)
+    .limit(200)
+    .snapshots();
+  }
+
+  @override
+  Stream<QuerySnapshot<Map<String, dynamic>>> getExchangePostsAfter(DocumentSnapshot after) {
+    return FirebaseFirestore.instance.collection('ExchangePosts').where(
+           Filter.or(
+           Filter("status", isEqualTo: "Trueque"),
+           Filter("status", isEqualTo: "En proceso"),
+           )
+    )
+    .orderBy("expirationDate", descending: false)
+    .startAfterDocument(after)
     .limit(200)
     .snapshots();
   }

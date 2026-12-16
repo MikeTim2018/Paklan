@@ -7,11 +7,13 @@ import 'package:paklan/presentation/admin/pages/admin_home.dart';
 import 'package:paklan/presentation/documents/pages/my_documents_page.dart';
 import 'package:paklan/presentation/home/bloc/user_info_display_cubit.dart';
 import 'package:paklan/presentation/home/bloc/user_info_display_state.dart';
+import 'package:paklan/presentation/my_posts/pages/my_posts_page.dart';
 import 'package:paklan/presentation/notifications/pages/notification_center.dart';
 import 'package:paklan/presentation/payments/pages/payments_page.dart';
 import 'package:paklan/presentation/profile/pages/profile_home.dart';
 import 'package:paklan/presentation/terms/pages/terms_page.dart';
 import 'package:paklan/presentation/transactions/pages/transaction_history.dart';
+import 'package:paklan/presentation/wishlist/pages/wishlist_page.dart';
 
 class MenuPage extends StatefulWidget {
   const MenuPage({super.key});
@@ -32,6 +34,8 @@ class _MenuPageState extends State<MenuPage> {
           _option(context, Icons.person_outline, 'Perfil', const ProfileHome()),
           _notificationsOption(context),
           _option(context, Icons.payments_outlined, 'Pagos', const PaymentsPage()),
+          _option(context, Icons.storefront_outlined, 'Mis publicaciones', const MyPostsPage()),
+          _option(context, Icons.favorite_border, 'Lista de deseos', const WishlistPage()),
           _option(context, Icons.description_outlined, 'Mis Documentos', const MyDocumentsPage()),
           _option(context, Icons.history, 'Transacciones pasadas',
               _SubPage(title: 'Transacciones pasadas', child: TransactionHistory())),

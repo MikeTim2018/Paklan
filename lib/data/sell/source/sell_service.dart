@@ -10,6 +10,7 @@ import 'package:paklan/data/transactions/models/transaction.dart';
 
 abstract class SellService{
   Stream<QuerySnapshot<Map<String, dynamic>>> getSellPosts();
+  Stream<QuerySnapshot<Map<String, dynamic>>> getSellPostsAfter(DocumentSnapshot after);
   Future<Either> getSellPost(String searchVal);
   Future<Either> createSellPost(SellModel sellPost);
   Map<String,dynamic> getTransaction(TransactionModel transaction);
@@ -28,6 +29,20 @@ class SellServiceImpl extends SellService{
            )
     )
     .orderBy("expirationDate", descending: false)
+    .limit(200)
+    .snapshots();
+  }
+
+  @override
+  Stream<QuerySnapshot<Map<String, dynamic>>> getSellPostsAfter(DocumentSnapshot after) {
+    return FirebaseFirestore.instance.collection('SellPosts').where(
+           Filter.or(
+           Filter("status", isEqualTo: "Venta"),
+           Filter("status", isEqualTo: "En proceso"),
+           )
+    )
+    .orderBy("expirationDate", descending: false)
+    .startAfterDocument(after)
     .limit(200)
     .snapshots();
   }

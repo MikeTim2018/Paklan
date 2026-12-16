@@ -89,6 +89,8 @@ class NotificationCenter extends StatelessWidget {
       case 'exchange':
       case 'trade':
         return Icons.swap_horiz;
+      case 'post_removed':
+        return Icons.delete_outline;
       default:
         return Icons.handshake;
     }
@@ -96,6 +98,17 @@ class NotificationCenter extends StatelessWidget {
 
   Future<void> _open(BuildContext context, NotificationEntity n) async {
     if (!n.read) sl<MarkNotificationReadUseCase>().call(n.id);
+    if (n.targetType == 'post_removed') {
+      showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(n.title),
+          content: Text(n.body),
+          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Entendido'))],
+        ),
+      );
+      return;
+    }
     final result = await sl<GetDeepLinkTargetUseCase>().call(n.targetType, n.targetId);
     if (!context.mounted) return;
     result.fold(

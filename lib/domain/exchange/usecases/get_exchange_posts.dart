@@ -6,4 +6,8 @@ class GetExchangePostsUseCase {
   Stream<QuerySnapshot<Map<String, dynamic>>> call({dynamic params}) {
     return sl<ExchangeRepository>().getExchangePosts();
   }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> nextPage(DocumentSnapshot after) {
+    return sl<ExchangeRepository>().getExchangePostsAfter(after);
+  }
 }

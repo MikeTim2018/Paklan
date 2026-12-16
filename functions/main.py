@@ -2928,3 +2928,210 @@ def redeem_deal_qr(req: https_fn.CallableRequest) -> dict:
         "releasedBy": uid,
     })
     return {"success": True}
+
+
+# ---------------------------------------------------------------------------
+# MIS PUBLICACIONES (edit / delete own posts)
+# ---------------------------------------------------------------------------
+_POST_KINDS = {
+    "sell": {"collection": "SellPosts", "owner": "sellerId", "deals": "transactions", "deal_field": "sellId"},
+    "iso": {"collection": "ISOPosts", "owner": "buyerId", "deals": "transactions", "deal_field": "isoId"},
+    "trade": {"collection": "ExchangePosts", "owner": "sellerId", "deals": "TransactionTrade", "deal_field": "exchangeId"},
+}
+# A deal that is still a pending proposal does not lock the post.
+_PENDING_DEAL_STATUSES = {"En trato", "Enviado"}
+
+
+def _post_kind(value) -> dict:
+    kind = _POST_KINDS.get(value)
+    if kind is None:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Tipo de publicación inválido.")
+    return kind
+
+
+def _deal_locks_post(kind: dict, deal: dict) -> bool:
+    """True when the deal was accepted/confirmed by both sides or is past that stage."""
+    status = deal.get("status")
+    if status == "Cancelado":
+        return False
+    if status not in _PENDING_DEAL_STATUSES:
+        return True
+    if kind["deals"] == "TransactionTrade":
+        return bool(deal.get("traderAConfirmation") and deal.get("traderBConfirmation"))
+    status_id = deal.get("statusId")
+    if not status_id or not deal.get("transactionId"):
+        return False
+    snap = db.collection("transactions").document(deal["transactionId"]).collection("status").document(status_id).get()
+    current = snap.to_dict() or {}
+    return bool(current.get("buyerConfirmation") and current.get("sellerConfirmation"))
+
+
+def _post_is_locked(kind: dict, post_id: str) -> bool:
+    deals = db.collection(kind["deals"]).where(kind["deal_field"], "==", post_id).get()
+    return any(_deal_locks_post(kind, d.to_dict() or {}) for d in deals)
+
+
+def _owned_post(req: https_fn.CallableRequest, kind: dict):
+    uid = _require_auth(req)
+    post_id = req.data.get("postId")
+    if not isinstance(post_id, str) or not post_id:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Falta la publicación.")
+    ref = db.collection(kind["collection"]).document(post_id)
+    snap = ref.get()
+    if not snap.exists or (snap.to_dict() or {}).get(kind["owner"]) != uid:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "No encontramos tu publicación.")
+    return ref, snap.to_dict() or {}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def get_my_posts_lock_state(req: https_fn.CallableRequest) -> dict:
+    uid = _require_auth(req)
+    kind = _post_kind(req.data.get("type"))
+    posts = db.collection(kind["collection"]).where(kind["owner"], "==", uid).limit(100).get()
+    return {"locked": {p.id: _post_is_locked(kind, p.id) for p in posts}}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def update_my_post(req: https_fn.CallableRequest) -> dict:
+    kind_name = req.data.get("type")
+    kind = _post_kind(kind_name)
+    ref, _ = _owned_post(req, kind)
+    if _post_is_locked(kind, ref.id):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "Esta publicación ya tiene un trato aceptado o confirmado y no se puede editar.",
+        )
+
+    fields = req.data.get("fields") or {}
+    invalid = lambda msg: https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, msg)
+
+    name = str(fields.get("name") or "").strip()
+    details = str(fields.get("details") or "").strip()
+    if not 3 <= len(name) <= 24:
+        raise invalid("El nombre debe tener entre 3 y 24 caracteres.")
+    if not 5 <= len(details) <= 250:
+        raise invalid("La descripción debe tener entre 5 y 250 caracteres.")
+    if fields.get("typeOfProduct") not in ("Original", "Reproducción"):
+        raise invalid("Tipo de producto inválido.")
+    image_urls = fields.get("imageUrls")
+    if (
+        not isinstance(image_urls, list)
+        or not 1 <= len(image_urls) <= 6
+        or not all(isinstance(u, str) and u.startswith("https://") for u in image_urls)
+    ):
+        raise invalid("La publicación necesita entre 1 y 6 fotos.")
+
+    update = {"name": name, "details": details, "typeOfProduct": fields["typeOfProduct"], "imageUrls": image_urls}
+
+    if kind_name == "trade":
+        products = fields.get("exchangeProducts")
+        if not isinstance(products, list) or not products or not all(isinstance(p, str) and p.strip() for p in products):
+            raise invalid("Indica al menos un artículo que buscas a cambio.")
+        update["exchangeProducts"] = [p.strip() for p in products]
+    else:
+        if fields.get("typeOfDeal") not in ("Envío", "En persona"):
+            raise invalid("Tipo de trato inválido.")
+        update["typeOfDeal"] = fields["typeOfDeal"]
+        value = fields.get("price" if kind_name == "sell" else "reward")
+        if kind_name == "iso" and (value is None or value == ""):
+            update["reward"] = "????"
+        else:
+            try:
+                amount = float(value)
+            except (TypeError, ValueError):
+                raise invalid("Ingresa una cantidad válida.")
+            if amount <= 0:
+                raise invalid("Ingresa una cantidad válida.")
+            update["price" if kind_name == "sell" else "reward"] = str(amount)
+
+    ref.update(update)
+    return {"success": True}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def delete_my_post(req: https_fn.CallableRequest) -> dict:
+    kind = _post_kind(req.data.get("type"))
+    ref, post = _owned_post(req, kind)
+    if _post_is_locked(kind, ref.id):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "Esta publicación ya tiene un trato aceptado o confirmado y no se puede eliminar.",
+        )
+    chat_id = post.get("chatId")
+    db.recursive_delete(ref)
+    if chat_id:
+        db.recursive_delete(db.collection("chats").document(chat_id))
+    return {"success": True}
+
+
+# ---------------------------------------------------------------------------
+# ADMIN: delete a post with a reason shown to the owner
+# ---------------------------------------------------------------------------
+def _push_to_user(user_id: str, title: str, body: str, data: dict) -> None:
+    user_ref = db.collection("users").document(user_id)
+    tokens = (user_ref.get().to_dict() or {}).get("tokens") or []
+    if not tokens:
+        return
+    result = messaging.send_each_for_multicast(
+        multicast_message=messaging.MulticastMessage(
+            notification=messaging.Notification(title=title, body=body),
+            tokens=tokens,
+            data=data,
+            android=messaging.AndroidConfig(priority="high"),
+        )
+    )
+    if result.failure_count > 0:
+        dead = {
+            tokens[i] for i, r in enumerate(result.responses)
+            if not r.success and getattr(r.exception, "code", "") == "NOT_FOUND"
+        }
+        if dead:
+            user_ref.update({"tokens": [t for t in tokens if t not in dead]})
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def admin_delete_post(req: https_fn.CallableRequest) -> dict:
+    admin_uid, _ = _require_admin(req)
+    kind = _post_kind(req.data.get("type"))
+    post_id = req.data.get("postId")
+    reason = str(req.data.get("reason") or "").strip()
+    if not isinstance(post_id, str) or not post_id:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Falta la publicación.")
+    if not 5 <= len(reason) <= 300:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "El motivo debe tener entre 5 y 300 caracteres."
+        )
+    ref = db.collection(kind["collection"]).document(post_id)
+    snap = ref.get()
+    if not snap.exists:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "La publicación ya no existe.")
+    post = snap.to_dict() or {}
+    if _post_is_locked(kind, post_id):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "La publicación tiene un trato aceptado o en curso. Resuélvelo desde Pendientes antes de eliminarla.",
+        )
+
+    owner_id = post.get(kind["owner"])
+    chat_id = post.get("chatId")
+    db.recursive_delete(ref)
+    if chat_id:
+        db.recursive_delete(db.collection("chats").document(chat_id))
+    _audit(admin_uid, "delete_post", f"{kind['collection']}/{post_id}", reason)
+
+    title = "Tu publicación fue eliminada"
+    body = f"Paklan eliminó tu publicación \"{post.get('name', '')}\". Motivo: {reason}"
+    try:
+        _create_notification(
+            user_id=owner_id,
+            notif_type="post_removed",
+            title=title,
+            body=body,
+            target_type="post_removed",
+            target_id=post_id,
+            extra={"postName": post.get("name", ""), "reason": reason, "postType": req.data.get("type")},
+        )
+        _push_to_user(owner_id, title, body, {"message": title, "status": "post_removed"})
+    except Exception as e:
+        print(f"Post {post_id} deleted but notifying {owner_id} failed: {e}")
+    return {"success": True}

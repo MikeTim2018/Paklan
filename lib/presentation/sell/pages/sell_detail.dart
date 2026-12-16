@@ -11,6 +11,8 @@ import 'package:paklan/common/widgets/appbar/app_bar.dart';
 import 'package:paklan/common/widgets/button/basic_app_button.dart';
 import 'package:paklan/core/configs/assets/app_images.dart';
 import 'package:paklan/core/configs/theme/app_colors.dart';
+import 'package:paklan/data/my_posts/source/my_posts_service.dart';
+import 'package:paklan/presentation/wishlist/widgets/wishlist_button.dart';
 import 'package:paklan/data/auth/models/user.dart';
 import 'package:paklan/data/common/models/message.dart';
 import 'package:paklan/data/common/models/seller.dart';
@@ -130,6 +132,17 @@ class _SellDetailState extends State<SellDetail> {
             appBar: BasicAppbar(
               height: 80,
               hideBack: true,
+              action: Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: WishlistButton(
+                  kind: PostKind.sell,
+                  postId: widget.sellEntity.transactionId ?? '',
+                  name: widget.sellEntity.name ?? '',
+                  imageUrl: (widget.sellEntity.imageUrls ?? []).isEmpty ? '' : widget.sellEntity.imageUrls!.first,
+                  subtitle: '\$${widget.sellEntity.price ?? ''}',
+                  ownerName: widget.sellEntity.sellerDisplayName ?? '',
+                ),
+              ),
               title: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -406,6 +419,30 @@ class _SellDetailState extends State<SellDetail> {
                               ),
                             ),
                           ),
+                                              ),
+                                            ),
+                                            Padding(
+                                              padding: const EdgeInsets.only(bottom: 8),
+                                              child: Row(
+                                                mainAxisAlignment: MainAxisAlignment.center,
+                                                children: [
+                                                  Icon(
+                                                    sellEntity.typeOfDeal == 'En persona'
+                                                        ? Icons.handshake_outlined
+                                                        : Icons.local_shipping_outlined,
+                                                    size: 18,
+                                                    color: Colors.black54,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    'Tipo de trato: ${sellEntity.typeOfDeal ?? 'Envío'}',
+                                                    style: const TextStyle(
+                                                      fontSize: 14,
+                                                      fontWeight: FontWeight.w600,
+                                                      color: Colors.black87,
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
                                             ),
                                             GestureDetector(
