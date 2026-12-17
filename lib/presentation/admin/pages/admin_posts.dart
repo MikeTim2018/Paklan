@@ -161,7 +161,7 @@ class _PostsSearchTabState extends State<_PostsSearchTab> with AutomaticKeepAliv
           ),
         );
       },
-    ).whenComplete(controller.dispose);
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 500), controller.dispose)); // the dialog is still animating out
   }
 
   @override

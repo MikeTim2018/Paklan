@@ -1,6 +1,6 @@
 # TÉRMINOS Y CONDICIONES DE USO DE PAKLAN
 
-**Última actualización:** 15 de diciembre de 2026
+**Última actualización:** 16 de diciembre de 2026
 
 ---
 
@@ -22,6 +22,8 @@
 - **ISO (In Search Of):** publicación en la que un Usuario indica el producto que busca y otros Usuarios le ofrecen vendérselo.
 - **Trueque (Trade) o Intercambio:** operación en la que dos Usuarios intercambian productos entre sí, con o sin dinero adicional por parte de uno de ellos.
 - **Administración:** el equipo de Paklan encargado de la revisión y aprobación de los Tratos.
+- **Centro de verificación Paklan:** las instalaciones de Paklan a las que se envían los productos de los Tratos por Envío para ser revisados antes de entregarse a su destinatario.
+- **Dirección de entrega:** el domicilio que el Usuario registra en su perfil para recibir productos enviados desde el Centro de verificación Paklan.
 - **Stripe Connect:** el servicio de procesamiento de pagos de Stripe, Inc. y sus afiliadas, utilizado por Paklan como intermediario financiero.
 - **Constancia de Situación Fiscal (CSF):** el documento oficial emitido por el Servicio de Administración Tributaria (SAT).
 - **Escrow (depósito en garantía):** esquema explicado en la sección 8.
@@ -51,7 +53,7 @@
 a) El Vendedor publica un producto con descripción, fotografías y precio.
 b) Un Comprador manifiesta su interés y ambas partes confirman el Trato dentro de la Plataforma.
 c) Una vez confirmado por ambas partes, el Comprador realiza el pago, que queda en resguardo bajo el esquema de Escrow.
-d) El producto se entrega por **Envío** (a través de la bodega de Paklan para su revisión) o **En persona**, según lo elegido.
+d) El producto se entrega por **Envío** (a través del Centro de verificación Paklan, conforme a la sección 5.4) o **En persona**, según lo elegido.
 e) Cumplidas las condiciones de cada modalidad, los fondos se liberan al Vendedor conforme a la sección 9.
 
 ### 5.2. ISO (In Search Of)
@@ -63,14 +65,24 @@ c) A partir de la confirmación, el flujo es idéntico al de la Venta: el solici
 ### 5.3. Trueque (Trade)
 
 a) Dos Usuarios acuerdan intercambiar productos entre sí; uno de ellos puede añadir dinero a la oferta.
-b) Una vez que ambas partes confirman el Trueque, **ambas deben pagar** los cargos de envío y las cuotas de Paklan que correspondan. Quien añade dinero deposita además dicho monto en Escrow.
-c) Cuando ambos pagos se reciben, el Trueque pasa a **verificación**, etapa en la cual la Administración revisa y decide manualmente si lo aprueba.
-d) Con la aprobación, el Trueque se completa y, si hubiera dinero, éste se entrega a la otra parte.
+b) Una vez que ambas partes confirman el Trueque, **ambas deben pagar** los cargos de envío y las cuotas de Paklan que correspondan, y **ambas deben elegir una Dirección de entrega**. Quien añade dinero deposita además dicho monto en Escrow.
+c) Cuando ambos pagos se reciben, el Trueque pasa a **verificación**: la Administración lo revisa y **cada parte envía su producto al Centro de verificación Paklan** con una guía prepagada, conforme a la sección 5.4.
+d) Cada producto es revisado por Paklan y aprobado por la parte que lo recibirá. Con ambas aprobaciones, el Trueque se completa, Paklan envía cada producto a la Dirección de entrega de su destinatario y, si hubiera dinero, éste se entrega a la otra parte.
 e) Los Trueques **solo se realizan mediante Envío**; la liberación inmediata mediante código QR no está disponible para Trueques.
 
-### 5.4. Entrega por Envío
+### 5.4. Entrega por Envío (Centro de verificación Paklan)
 
-El producto se envía a la bodega de Paklan para su revisión. Paklan verifica que el producto corresponda razonablemente con la publicación. Aprobada la verificación, se libera el pago (Venta/ISO) o se concluye el Trueque. El Vendedor es responsable del empaque, del envío oportuno y de que el producto sea el descrito.
+En los Tratos por **Envío** (Venta, ISO y Trueque) el producto **nunca se entrega directamente** entre los Usuarios, sino que pasa por el Centro de verificación Paklan conforme a los siguientes pasos:
+
+a) **Validación del pago.** El Comprador elige su Dirección de entrega y realiza el pago. Paklan valida el pago y lo mantiene en Escrow.
+b) **Revisión por la Administración.** El Trato pasa a revisión de la Administración.
+c) **Envío al Centro de verificación.** El Vendedor recibe de Paklan una **guía de envío prepagada** (el costo se cubrió con el cargo de "Envío") y debe enviar el producto al Centro de verificación Paklan con dicha guía, bien empacado y tal como fue descrito en la publicación.
+d) **Revisión del producto.** Cuando el producto llega, Paklan verifica que corresponda con lo publicado y acordado.
+e) **Visto bueno del Comprador.** Paklan envía al Comprador fotografías y/o videos del producto recibido. El Comprador debe revisarlos y dar su visto bueno, o rechazarlo indicando el motivo.
+f) **Liberación del Trato.** Una vez que Paklan recibe el visto bueno, libera el Trato y, en su caso, los fondos al Vendedor conforme a la sección 9.
+g) **Envío al Comprador.** Paklan envía el producto desde el Centro de verificación Paklan a la Dirección de entrega del Comprador.
+
+Si el Comprador rechaza el producto, la Administración revisará el caso conforme a la sección 9 y podrá cancelar el Trato y reembolsar conforme a la sección 10. El Usuario es responsable de mantener actualizada su Dirección de entrega y de que sea correcta; Paklan no responde por retrasos o extravíos derivados de datos incorrectos. El Vendedor es responsable del empaque, del envío oportuno y de que el producto sea el descrito.
 
 ### 5.5. Entrega En persona
 
@@ -121,7 +133,7 @@ f) Los Usuarios deben reunirse en lugares públicos y seguros; Paklan no es resp
 
 ## 9. Revisión de la Administración y liberación de fondos
 
-9.1. En los Tratos por **Envío** y en todos los **Trueques**, existe una etapa de **revisión (verificación) a cargo de la Administración**.
+9.1. En los Tratos por **Envío** y en todos los **Trueques**, existe una etapa de **revisión (verificación) a cargo de la Administración**, que incluye la recepción y revisión física del producto en el Centro de verificación Paklan y el visto bueno de quien lo recibirá (sección 5.4). Los fondos no se liberan sin dicho visto bueno.
 
 9.2. **Reserva de decisión.** La decisión sobre **qué transacciones se aprueban, se liberan o se reembolsan queda reservada a Paklan**, a su exclusivo criterio y de buena fe, con base en la verificación de los productos, la información disponible, el comportamiento de los Usuarios y estos Términos. La decisión de la Administración es definitiva dentro de la Plataforma, sin perjuicio de los derechos que la ley otorgue a los Usuarios.
 
@@ -137,7 +149,9 @@ f) Los Usuarios deben reunirse en lugares públicos y seguros; Paklan no es resp
 
 10.3. Los reembolsos se realizan al método de pago original a través de Stripe, y su tiempo de acreditación depende del banco emisor.
 
-10.4. Paklan podrá cancelar un Trato y reembolsar o retener fondos cuando existan indicios de fraude, ilegalidad, incumplimiento de estos Términos, producto distinto al descrito, o por orden de autoridad competente.
+10.4. Si el producto no llega al Centro de verificación Paklan, no corresponde con lo publicado o es rechazado por el Comprador de forma fundada, Paklan podrá cancelar el Trato y reembolsar al Comprador, incluso la totalidad de lo pagado cuando la causa no sea atribuible al Comprador.
+
+10.5. Paklan podrá cancelar un Trato y reembolsar o retener fondos cuando existan indicios de fraude, ilegalidad, incumplimiento de estos Términos, producto distinto al descrito, o por orden de autoridad competente.
 
 ## 11. Comisiones, cargos e impuestos
 
@@ -199,7 +213,7 @@ La marca, nombre, logotipos, diseño, código y contenidos de Paklan son propied
 
 ## 18. Privacidad y datos personales
 
-El tratamiento de los datos personales de los Usuarios (incluida su información fiscal, de ubicación y de contacto) se rige por el **Aviso de Privacidad** de Paklan y por la **Ley Federal de Protección de Datos Personales en Posesión de los Particulares**. El Usuario puede ejercer sus derechos de acceso, rectificación, cancelación y oposición (ARCO) escribiendo a **[correo@paklan.com]**.
+El tratamiento de los datos personales de los Usuarios (incluida su información fiscal, de ubicación, de contacto y su Dirección de entrega, que se comparte únicamente con Paklan y con la paquetería que realiza el envío, no con la contraparte del Trato) se rige por el **Aviso de Privacidad** de Paklan y por la **Ley Federal de Protección de Datos Personales en Posesión de los Particulares**. El Usuario puede ejercer sus derechos de acceso, rectificación, cancelación y oposición (ARCO) escribiendo a **[correo@paklan.com]**.
 
 ## 19. Notificaciones y comunicaciones
 

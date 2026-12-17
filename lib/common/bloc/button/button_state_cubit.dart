@@ -1,4 +1,5 @@
 import 'package:dartz/dartz.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:paklan/common/bloc/button/button_state.dart';
 
@@ -17,7 +18,7 @@ class ButtonStateCubit extends Cubit<ButtonState> {
         (error) {
           emit(
             ButtonFailureState(
-            errorMessage: error
+            errorMessage: _message(error)
           )
          );
         },
@@ -34,5 +35,12 @@ class ButtonStateCubit extends Cubit<ButtonState> {
         )
       );
     }
+  }
+
+  /// Services may fail with an exception object instead of a message.
+  String _message(dynamic error) {
+    if (error is String) return error;
+    if (error is FirebaseException) return '${error.message ?? error.code} (${error.plugin}/${error.code})';
+    return error.toString();
   }
 }

@@ -13,6 +13,7 @@ import 'package:paklan/data/transactions/models/transaction.dart';
 import 'package:paklan/domain/notifications/entity/notification.dart';
 import 'package:paklan/domain/notifications/usecases/notification_usecases.dart';
 import 'package:paklan/presentation/exchange/pages/exchange_detail.dart';
+import 'package:paklan/presentation/help/pages/help_chat_page.dart';
 import 'package:paklan/presentation/in_search_of/pages/in_search_of_detail.dart';
 import 'package:paklan/presentation/sell/pages/sell_detail.dart';
 import 'package:paklan/presentation/transactions/pages/transaction_detail.dart';
@@ -91,6 +92,8 @@ class NotificationCenter extends StatelessWidget {
         return Icons.swap_horiz;
       case 'post_removed':
         return Icons.delete_outline;
+      case 'help':
+        return Icons.support_agent;
       default:
         return Icons.handshake;
     }
@@ -98,6 +101,10 @@ class NotificationCenter extends StatelessWidget {
 
   Future<void> _open(BuildContext context, NotificationEntity n) async {
     if (!n.read) sl<MarkNotificationReadUseCase>().call(n.id);
+    if (n.targetType == 'help') {
+      AppNavigator.push(context, HelpChatPage(caseId: n.targetId));
+      return;
+    }
     if (n.targetType == 'post_removed') {
       showDialog<void>(
         context: context,

@@ -7,6 +7,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:paklan/data/auth/models/user.dart';
 import 'package:paklan/data/auth/models/user_creation_req.dart';
 import 'package:paklan/data/auth/models/user_signin.dart';
+import 'package:paklan/data/wishlist/source/wishlist_service.dart';
 import 'package:paklan/domain/auth/entity/user.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -227,6 +228,7 @@ class AuthFirebaseServiceImpl extends AuthFirebaseService{
   @override
   Future<Either> logout() async{
     try{
+      await WishlistService.instance.stop();
       await GoogleSignIn.instance.signOut();
       await FacebookAuth.instance.logOut();
       await FirebaseAuth.instance.signOut();

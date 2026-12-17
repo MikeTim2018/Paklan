@@ -41,7 +41,9 @@ class Rating extends StatelessWidget {
             body: BlocBuilder<RatingSelectionCubit, double>(
               builder: (context, ratingState) {
                 return SingleChildScrollView(
-                  child: BlocListener<ButtonStateCubit, ButtonState>(listener: (context, state) => state is ButtonSuccessState? Navigator.pop(context) : null,
+                  child: BlocListener<RatingSelectionCubit, double>(
+                    listener: (context, rating) => _multiCon.deselectAll(),
+                    child: BlocListener<ButtonStateCubit, ButtonState>(listener: (context, state) => state is ButtonSuccessState? Navigator.pop(context) : null,
                     child: Column(
                     children: [
                          Padding(
@@ -69,13 +71,13 @@ class Rating extends StatelessWidget {
                           rating: context.read<RatingSelectionCubit>().selectedIndex,
                           allowHalfRating: false,
                           onRatingChanged: (rating) {
-                            _multiCon.deselectAll();
                             context.read<RatingSelectionCubit>().selectRating(rating);
                             
                           },
                          ),
                          SizedBox(height: 25,),
                         MultiSelectContainer(
+                                   key: ValueKey(ratingState),
                                    controller: _multiCon,
                                    itemsDecoration: MultiSelectDecorations(
                                    decoration: BoxDecoration(
@@ -116,7 +118,7 @@ class Rating extends StatelessWidget {
                                        size: 14,
                                      ),
                                    )),
-                                      items: buildCard(context.read<RatingSelectionCubit>().selectedIndex),
+                                      items: buildCard(ratingState),
                                       onMaximumSelected: (allSelectedItems, selectedItem) {
                                        var snackbar = SnackBar(
                                         content: Text(
@@ -158,7 +160,7 @@ class Rating extends StatelessWidget {
                                  return Padding(
                                    padding: const EdgeInsets.all(8.0),
                                    child: CustomReactiveButton(
-                                                      color: Colors.blue,           
+                                                      color: AppColors.primaryButton,
                                                       title: "Enviar calificación",
                                                       onPressed: (){
                                                         if (_multiCon.getSelectedItems().isNotEmpty){
@@ -207,6 +209,7 @@ class Rating extends StatelessWidget {
                          )
                     ],
                                 ),
+                  ),
                   ),
                           );
               }

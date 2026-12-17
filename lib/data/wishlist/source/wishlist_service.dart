@@ -70,6 +70,15 @@ class WishlistService {
     );
   }
 
+  /// Must run before signing out, or the open listener fails with permission-denied.
+  Future<void> stop() async {
+    final sub = _sub;
+    _sub = null;
+    _uid = null;
+    ids.value = <String>{};
+    await sub?.cancel();
+  }
+
   Stream<List<WishlistItem>> watch() {
     final collection = _collection;
     if (collection == null) return const Stream.empty();

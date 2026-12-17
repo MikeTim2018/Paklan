@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_rating/flutter_rating.dart';
 import 'package:intl/intl.dart';
+import 'package:paklan/presentation/addresses/widgets/address_picker.dart';
 import 'package:paklan/common/bloc/button/button_state.dart';
 import 'package:paklan/common/bloc/button/button_state_cubit.dart';
 import 'package:paklan/common/helper/navigator/app_navigator.dart';
@@ -641,7 +642,11 @@ class _SellDetailState extends State<SellDetail> {
                                   ],
                                 ),
                               );
-                              if (confirmed != true) return;
+                              if (confirmed != true || !context.mounted) return;
+                              if (sellEntity.typeOfDeal != 'En persona') {
+                                final hasAddress = await ensureHasAddress(context);
+                                if (!hasAddress) return;
+                              }
                               cubit.execute(
                                 usecase: CreateTransactionUseCase(),
                                 params: NewTransactionModel(

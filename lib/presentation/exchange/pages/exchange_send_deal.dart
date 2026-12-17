@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:paklan/presentation/addresses/widgets/address_picker.dart';
 import 'package:paklan/common/bloc/button/button_state.dart';
 import 'package:paklan/common/bloc/button/button_state_cubit.dart';
 import 'package:paklan/common/helper/navigator/app_navigator.dart';
@@ -160,12 +161,13 @@ class _ExchangeSendDealState extends State<ExchangeSendDeal> {
         child: Builder(
           builder: (context) {
             return BasicReactiveButton(
-              onPressed: () {
+              onPressed: () async {
                 if (_selected.isEmpty) {
                   _snack(context, 'Selecciona al menos una opción para ofrecer');
                   return;
                 }
                 if (!_formKey.currentState!.validate()) return;
+                if (!await ensureHasAddress(context) || !context.mounted) return;
                 final receiving = <String>[
                   ..._selected.where((e) => e != _otherLabel && e != _moneyLabel),
                   if (_selected.contains(_otherLabel)) _otherCon.text.trim(),

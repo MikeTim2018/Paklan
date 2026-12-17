@@ -99,7 +99,7 @@ class _AdminUsersState extends State<AdminUsers> {
       ),
     );
     final text = reason.text.trim();
-    reason.dispose();
+    Future.delayed(const Duration(milliseconds: 500), reason.dispose); // the dialog is still animating out
     if (confirmed != true) return;
     await _run(() => _service.setBlocked(user.uid, true, reason: text), 'Usuario bloqueado');
   }

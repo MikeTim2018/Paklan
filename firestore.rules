@@ -1,8 +1,8 @@
-rules_version = '3';
+rules_version = '2';
 
 // Cloud Functions use the Admin SDK and bypass these rules. Everything that
 // moves money or changes admin/payment state is therefore written only by
-// functions: "Depositado", "Liberar", "Completado", paymentTransactions,
+// functions: "Depositado", "Liberar", "En entrega", "Completado", paymentTransactions,
 // admins, adminAuditLog, blocked, Stripe ids, etc.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -19,7 +19,7 @@ service cloud.firestore {
     // Statuses that only functions/admins can set. Once a deal reaches one of
     // them users can no longer change it (no cancelling a paid deal, etc.).
     function paidStatus(s) {
-      return s in ['Depositado', 'Liberar', 'Completado'];
+      return s in ['Depositado', 'Liberar', 'En entrega', 'Completado'];
     }
 
     function clientStatus(s) {
@@ -79,6 +79,50 @@ service cloud.firestore {
           && request.resource.data.createdAt == request.time;
         allow update: if false;
       }
+
+      // Shipping addresses; private to the owner. A deal only receives a copy
+      // (shippingAddresses) made by a function when the user pays.
+      match /addresses/{addressId} {
+        function validAddress(d) {
+          return d.keys().hasOnly(
+              ['label', 'recipientName', 'phone', 'street', 'extNumber', 'intNumber', 'colonia',
+               'postalCode', 'city', 'state', 'references', 'isDefault', 'createdAt', 'updatedAt'])
+            && d.keys().hasAll(
+              ['recipientName', 'phone', 'street', 'extNumber', 'colonia', 'postalCode', 'city', 'state'])
+            && d.recipientName is string && d.recipientName.size() > 0 && d.recipientName.size() <= 100
+            && d.phone is string && d.phone.size() >= 10 && d.phone.size() <= 15
+            && d.street is string && d.street.size() > 0 && d.street.size() <= 120
+            && d.extNumber is string && d.extNumber.size() > 0 && d.extNumber.size() <= 20
+            && d.colonia is string && d.colonia.size() > 0 && d.colonia.size() <= 100
+            && d.postalCode is string && d.postalCode.size() == 5
+            && d.city is string && d.city.size() > 0 && d.city.size() <= 100
+            && d.state is string && d.state.size() > 0 && d.state.size() <= 60
+            && d.get('label', '') is string && d.get('label', '').size() <= 40
+            && d.get('intNumber', '') is string && d.get('intNumber', '').size() <= 20
+            && d.get('references', '') is string && d.get('references', '').size() <= 200
+            && d.get('isDefault', false) is bool;
+        }
+
+        allow read, delete: if signedIn() && me() == userId;
+        allow create, update: if signedIn() && me() == userId && validAddress(request.resource.data);
+      }
+    }
+
+    // Copy of the address each user chose when paying; written only by functions.
+    match /shippingAddresses/{id} {
+      allow read: if signedIn() && resource.data.userId == me();
+      allow write: if false;
+    }
+
+    // Automatic carrier tracking of each package. Written only by functions; the
+    // sender (inbound) or receiver (outbound) listed in `readers` and staff can read.
+    match /shipmentTracking/{id} {
+      allow read: if signedIn()
+        && (resource == null
+          || me() in resource.data.readers
+          || exists(docPath('admins', me()))
+          || exists(docPath('ownerStaff', me())));
+      allow write: if false;
     }
 
     // Written only by functions.
@@ -237,14 +281,14 @@ service cloud.firestore {
             : d.buyerConfirmation == prevStatus().get('buyerConfirmation', false);
         }
 
-        // Ratings are only possible once completed, and each side can only
-        // rate the other.
+        // Each side can only rate the other. The seller may rate once the payment
+        // is released ("En entrega"); the buyer only once Paklan delivered ("Completado").
         function ratingsOk(d) {
           return (d.get('sellerRating', null) == null
                   || (me() == d.buyerId && deal().status == 'Completado'
                       && d.sellerRating is number && d.sellerRating >= 0 && d.sellerRating <= 5))
             && (d.get('buyerRating', null) == null
-                  || (me() == d.sellerId && deal().status == 'Completado'
+                  || (me() == d.sellerId && deal().status in ['En entrega', 'Completado']
                       && d.buyerRating is number && d.buyerRating >= 0 && d.buyerRating <= 5));
         }
 
@@ -492,6 +536,26 @@ service cloud.firestore {
           && request.resource.data.messageId == messageId;
 
         allow delete: if false;
+      }
+    }
+
+    // ------------------------------------------------------------- help cases
+    // Chat between a user and Administración about a transaction. Read-only
+    // for clients: the owner of the case and staff (admins / owner) can read.
+    // All writes go through callable functions.
+    match /helpCases/{caseId} {
+      function isStaff() {
+        return signedIn()
+          && (exists(docPath('admins', me())) || exists(docPath('ownerStaff', me())));
+      }
+
+      allow read: if signedIn() && (resource.data.userId == me() || isStaff());
+      allow write: if false;
+
+      match /messages/{messageId} {
+        allow read: if signedIn()
+          && (get(docPath('helpCases', caseId)).data.userId == me() || isStaff());
+        allow write: if false;
       }
     }
 

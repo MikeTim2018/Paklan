@@ -13,6 +13,7 @@ import 'package:paklan/core/configs/theme/app_colors.dart';
 import 'package:paklan/domain/auth/entity/user.dart';
 import 'package:paklan/domain/auth/usecases/signout.dart';
 import 'package:paklan/domain/profile/usecases/upload_profile_picture.dart';
+import 'package:paklan/presentation/addresses/pages/addresses_page.dart';
 import 'package:paklan/presentation/auth/pages/signin.dart';
 import 'package:paklan/presentation/notifications/pages/notification_center.dart';
 import 'package:paklan/presentation/home/bloc/user_info_display_cubit.dart';
@@ -44,8 +45,13 @@ class ProfileHome extends StatelessWidget {
             );
             ScaffoldMessenger.of(context).showSnackBar(snackbar);
           } 
-          if (state is ButtonLoadingState){
-          AppNavigator.pushAndRemove(context, SigninPage());
+          if (state is ButtonSuccessState) {
+            // Give the sign-out time to fully complete before a new login attempt.
+            Future.delayed(const Duration(milliseconds: 200), () {
+              if (context.mounted) {
+                AppNavigator.pushAndRemove(context, SigninPage());
+              }
+            });
           }
         },
         child: Scaffold(
@@ -383,6 +389,20 @@ class ProfileHome extends StatelessWidget {
                                               ),
                                             ),
                                           ],
+                                        ),
+                                      ),
+                                      Center(
+                                        child: TextButton.icon(
+                                          onPressed: () => AppNavigator.push(context, const AddressesPage()),
+                                          icon: const Icon(Icons.location_on_outlined, color: AppColors.primaryButton),
+                                          label: const Text(
+                                            'Mis direcciones',
+                                            style: TextStyle(
+                                              fontSize: 15,
+                                              color: AppColors.primaryButton,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ],

@@ -10,10 +10,6 @@ class SellerOnboardingScreen extends StatefulWidget {
 }
 
 class _SellerOnboardingScreenState extends State<SellerOnboardingScreen> with WidgetsBindingObserver {
-  static const _redirectBase = 'https://us-central1-paklan-45c3c.cloudfunctions.net/stripe_onboarding_redirect';
-  static const _returnUrl = '$_redirectBase?result=return';
-  static const _refreshUrl = '$_redirectBase?result=refresh';
-
   final StripeService _stripeService = StripeService();
   bool _loading = false;
   Map<String, dynamic>? _accountStatus;
@@ -65,18 +61,11 @@ class _SellerOnboardingScreenState extends State<SellerOnboardingScreen> with Wi
 
     try {
       // Create connected account
-      final accountId = await _stripeService.createConnectedAccount(
-        email: '', // Will use Firebase Auth email
-        country: 'MX',
-        accountType: 'express',
-      );
+      final accountId = await _stripeService.createConnectedAccount();
 
       // Get onboarding link
       final onboardingUrl = await _stripeService.getAccountOnboardingLink(
-        accountId: accountId,
-        returnUrl: _returnUrl,
-        refreshUrl: _refreshUrl,
-      );
+        accountId: accountId);
 
       // Launch onboarding URL
       final uri = Uri.parse(onboardingUrl);
@@ -107,10 +96,7 @@ class _SellerOnboardingScreenState extends State<SellerOnboardingScreen> with Wi
       }
 
       final onboardingUrl = await _stripeService.getAccountOnboardingLink(
-        accountId: accountId,
-        returnUrl: _returnUrl,
-        refreshUrl: _refreshUrl,
-      );
+        accountId: accountId);
 
       final uri = Uri.parse(onboardingUrl);
       if (await canLaunchUrl(uri)) {

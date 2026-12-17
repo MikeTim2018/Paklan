@@ -2,6 +2,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:paklan/common/widgets/appbar/app_bar.dart';
+import 'package:paklan/data/addresses/address_service.dart';
+import 'package:paklan/presentation/addresses/widgets/address_picker.dart';
 import 'package:paklan/domain/transactions/entity/status.dart';
 import 'package:paklan/domain/transactions/entity/transaction.dart';
 import 'package:paklan/presentation/payments/pages/stripe_service.dart';
@@ -19,6 +21,9 @@ class _PaymentState extends State<Payment> {
   final StripeService _stripeService = StripeService();
   bool _processing = false;
   String? _error;
+  UserAddress? _address;
+
+  bool get _needsAddress => widget.transaction.typeOfDeal != 'En persona';
 
   double get _amount => double.tryParse(widget.transaction.amount ?? '') ?? 0;
   late double _fee = double.tryParse(widget.transaction.fee ?? '') ?? 0;
@@ -54,9 +59,14 @@ class _PaymentState extends State<Payment> {
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
     try {
-      await _stripeService.payDeal(widget.transaction.transactionId!);
-      messenger.showSnackBar(const SnackBar(
-        content: Text('¡Pago realizado! El trato quedó completado.'),
+      await _stripeService.payDeal(
+        widget.transaction.transactionId!,
+        addressId: _needsAddress ? _address?.id : null,
+      );
+      messenger.showSnackBar(SnackBar(
+        content: Text(_needsAddress
+            ? '¡Pago realizado! Tu trato pasó a revisión en Paklan.'
+            : '¡Pago realizado! Ya puedes mostrar tu código QR al vendedor.'),
         behavior: SnackBarBehavior.floating,
       ));
       navigator.pop();
@@ -92,6 +102,16 @@ class _PaymentState extends State<Payment> {
       navigationBar: const CupertinoNavigationBar(middle: Icon(Icons.horizontal_rule, size: 45)),
       child: Scaffold(
         appBar: BasicAppbar(hideBack: true, title: const Text('Detalle del monto')),
+        bottomNavigationBar: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              'Al pagar, aceptas los términos y condiciones de Paklan.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+          ),
+        ),
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -135,6 +155,10 @@ class _PaymentState extends State<Payment> {
                   ],
                 ),
               ),
+              if (_needsAddress) ...[
+                const SizedBox(height: 20),
+                AddressPicker(onChanged: (address) => setState(() => _address = address)),
+              ],
               if (_error != null) ...[
                 const SizedBox(height: 16),
                 Container(
@@ -148,7 +172,7 @@ class _PaymentState extends State<Payment> {
               ],
               const SizedBox(height: 24),
               ElevatedButton(
-                onPressed: _processing ? null : _pay,
+                onPressed: _processing || (_needsAddress && _address == null) ? null : _pay,
                 style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
                 child: _processing
                     ? const SizedBox(height: 22, width: 22, child: CircularProgressIndicator(strokeWidth: 2))

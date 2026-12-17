@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:paklan/presentation/addresses/widgets/address_picker.dart';
 import 'package:paklan/common/bloc/button/button_state.dart';
 import 'package:paklan/common/bloc/button/button_state_cubit.dart';
 import 'package:paklan/common/helper/navigator/app_navigator.dart';
@@ -145,8 +146,12 @@ class SellSendDeal extends StatelessWidget {
         child: Builder(
           builder: (context) {
             return BasicReactiveButton(
-              onPressed: () {
+              onPressed: () async {
                 if (!_formKey.currentState!.validate()) return;
+                if (sellEntity.typeOfDeal != 'En persona') {
+                  final hasAddress = await ensureHasAddress(context);
+                  if (!hasAddress || !context.mounted) return;
+                }
                 NewTransactionModel newTransaction = NewTransactionModel(
                   name: sellEntity.name!,
                   amount: '${_amountCon.text}.00',

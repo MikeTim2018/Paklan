@@ -5,15 +5,19 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:paklan/presentation/help/widgets/help_button.dart';
 import 'package:paklan/common/bloc/button/button_state.dart';
 import 'package:paklan/common/bloc/button/button_state_cubit.dart';
 import 'package:paklan/common/widgets/image_gallery.dart';
 import 'package:paklan/core/configs/assets/app_vectors.dart';
 import 'package:paklan/core/configs/theme/app_colors.dart';
+import 'package:paklan/data/addresses/address_service.dart';
 import 'package:paklan/data/transactions/models/trade_transaction.dart';
 import 'package:paklan/domain/transactions/entity/trade_transaction.dart';
 import 'package:paklan/domain/transactions/usecases/get_trade_transaction.dart';
 import 'package:paklan/domain/transactions/usecases/update_trade_transaction.dart';
+import 'package:paklan/presentation/addresses/widgets/address_picker.dart';
+import 'package:paklan/presentation/fulfillment/shipments_section.dart';
 import 'package:paklan/presentation/payments/pages/stripe_service.dart';
 import 'package:paklan/service_locator.dart';
 
@@ -32,6 +36,7 @@ const double _tradeMoneyFeeRate = 0.08;
 class _TradeTransactionDetailState extends State<TradeTransactionDetail> {
   final StripeService _stripeService = StripeService();
   bool _paying = false;
+  UserAddress? _address;
 
   late final Stream<DocumentSnapshot<Map<String, dynamic>>> _stream =
       sl<GetTradeTransactionUseCase>().call(widget.trade.transactionId);
@@ -47,7 +52,17 @@ class _TradeTransactionDetailState extends State<TradeTransactionDetail> {
   @override
   Widget build(BuildContext context) {
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(middle: Icon(Icons.horizontal_rule, size: 45)),
+      navigationBar: CupertinoNavigationBar(
+        middle: const Icon(Icons.horizontal_rule, size: 45),
+        trailing: Material(
+          type: MaterialType.transparency,
+          child: HelpButton(
+            kind: 'trade',
+            transactionId: widget.trade.transactionId,
+            transactionName: widget.trade.name,
+          ),
+        ),
+      ),
       child: BlocProvider(
         create: (_) => ButtonStateCubit(),
         child: BlocListener<ButtonStateCubit, ButtonState>(
@@ -137,7 +152,12 @@ class _TradeTransactionDetailState extends State<TradeTransactionDetail> {
 
   Widget _actions(BuildContext context, TradeTransactionEntity t, bool isA) {
     if (t.status == 'Cancelado') return const Text('El trueque fue cancelado, no hay acciones disponibles.');
-    if (t.status == 'Completado') return const Text('El trueque fue completado, no hay acciones a realizar.');
+    if (t.status == 'Completado') {
+      return Column(children: [
+        const Text('El trueque fue completado. Paklan envía cada producto a su destino; sigue el envío abajo.'),
+        ShipmentsSection(kind: 'trade', transactionId: t.transactionId, currentUserId: _uid),
+      ]);
+    }
 
     final cubit = context.read<ButtonStateCubit>();
     void update(Map<String, dynamic> data) => cubit.execute(
@@ -152,7 +172,11 @@ class _TradeTransactionDetailState extends State<TradeTransactionDetail> {
       return Column(children: [
         const Text('Revisa la oferta y decide si aceptas el trueque.'),
         const SizedBox(height: 8),
-        _button('Aceptar trueque', () => update({'traderAConfirmation': true, 'status': 'Aceptado'})),
+        _button('Aceptar trueque', () async {
+          if (await ensureHasAddress(context)) {
+            update({'traderAConfirmation': true, 'status': 'Aceptado'});
+          }
+        }),
         const SizedBox(height: 8),
         _button('Rechazar', () => update({'status': 'Cancelado'}), color: Colors.red),
       ]);
@@ -160,10 +184,14 @@ class _TradeTransactionDetailState extends State<TradeTransactionDetail> {
 
     if (t.status == 'En verificación' || t.status == 'Liberar') {
       final hasMoney = (t.money ?? 0) > 0;
-      return Text(t.status == 'Liberar'
-          ? 'Paklan verificó el trueque. Estamos liberando el dinero a la otra parte.'
-          : 'Ambos pagos fueron recibidos. Paklan está verificando el trueque'
-              '${hasMoney ? ' y después liberará el dinero' : ''}.');
+      return Column(children: [
+        Text(t.status == 'Liberar'
+            ? 'Paklan verificó el trueque. Estamos liberando el dinero a la otra parte y enviando los productos a su destino.'
+            : 'Ambos pagos fueron recibidos y el trueque está en revisión por Administración. Cada parte enviará su producto '
+                'al Centro de verificación Paklan con una guía prepagada; ahí lo revisamos, la otra parte da su visto bueno '
+                'y después lo enviamos a su dirección${hasMoney ? ' y liberamos el dinero' : ''}.'),
+        ShipmentsSection(kind: 'trade', transactionId: t.transactionId, currentUserId: _uid),
+      ]);
     }
 
     final iPaid = isA ? t.traderAPaid : t.traderBPaid;
@@ -182,10 +210,16 @@ class _TradeTransactionDetailState extends State<TradeTransactionDetail> {
       const SizedBox(height: 12),
       if (iPaid)
         const Text('Ya realizaste tu pago. Espera a que la otra parte pague para pasar a verificación.')
-      else
+      else ...[
+        AddressPicker(onChanged: (address) => setState(() => _address = address)),
+        const SizedBox(height: 12),
         _paying
             ? const Center(child: CircularProgressIndicator())
-            : _button('Pagar \$${total.toStringAsFixed(0)} mxn', () => _pay(t)),
+            : Opacity(
+                opacity: _address == null ? 0.5 : 1,
+                child: _button('Pagar \$${total.toStringAsFixed(0)} mxn', () => _pay(t)),
+              ),
+      ],
       const SizedBox(height: 8),
       if (!iPaid && !(isA ? t.traderBPaid : t.traderAPaid))
         _button('Cancelar trueque', () => update({'status': 'Cancelado'}), color: Colors.red),
@@ -205,9 +239,16 @@ class _TradeTransactionDetailState extends State<TradeTransactionDetail> {
 
   Future<void> _pay(TradeTransactionEntity t) async {
     final messenger = ScaffoldMessenger.of(context);
+    if (_address == null) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Elige o agrega una dirección de entrega para pagar'),
+        behavior: SnackBarBehavior.floating,
+      ));
+      return;
+    }
     setState(() => _paying = true);
     try {
-      await _stripeService.payTrade(t.transactionId);
+      await _stripeService.payTrade(t.transactionId, addressId: _address!.id);
       messenger.showSnackBar(const SnackBar(content: Text('Pago realizado'), behavior: SnackBarBehavior.floating));
     } on StripePaymentException catch (e) {
       if (!e.cancelled) {

@@ -264,7 +264,7 @@ class _TransactionDisplayState extends State<TransactionDisplay>
                               return listTransactions(context, listEntities,_scrollController, widget.currentUserId);
                             }
                             return listTransactions(context, listEntities.where((element) {
-                                  return context.read<StatusFilterSelectionCubit>().selectedFilters.contains(element.status == 'Liberar' ? 'Depositado' : element.status);
+                                  return context.read<StatusFilterSelectionCubit>().selectedFilters.contains((element.status == 'Liberar' || element.status == 'En entrega') ? 'Depositado' : element.status);
                                 }).toList(),
                               _scrollController, widget.currentUserId
                               );

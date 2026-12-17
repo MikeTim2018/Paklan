@@ -1,13 +1,14 @@
-# Welcome to Cloud Functions for Firebase for Python!
-# To get started, simply uncomment the below code or create your own.
-# Deploy with `firebase deploy`
-
 from firebase_functions import firestore_fn, scheduler_fn, https_fn
 from firebase_functions.params import SecretParam, StringParam
 from firebase_admin import initialize_app, firestore, messaging, auth as admin_auth
 from firebase_functions.options import SupportedRegion
 import json
 import os
+import re
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 import datetime
 import stripe
@@ -18,221 +19,76 @@ STRIPE_SECRET_KEY = SecretParam("STRIPE_SECRET_KEY")
 SUPER_ADMIN_UID = StringParam("SUPER_ADMIN_UID")
 STRIPE_WEBHOOK_SECRET = SecretParam("STRIPE_WEBHOOK_SECRET")
 STRIPE_CONNECT_WEBHOOK_SECRET = SecretParam("STRIPE_CONNECT_WEBHOOK_SECRET")
+TRACKINGMORE_API_KEY = SecretParam("TRACKINGMORE_API_KEY")
 
 REGION = SupportedRegion.US_CENTRAL1
-PLATFORM_FEE_PERCENTAGE = 0.09
 
-@https_fn.on_call(max_instances=40, memory=256) #min_instances=1 $2.5 dollars month to fasten load times
-def get_time_from_server(req: https_fn.CallableRequest):
+_REMINDER_STATUSES = ["Aceptado", "Enviado"]
+
+
+def _send_deal_reminders(far: bool) -> None:
     """
-    Gets the datetime from firebase directly
+    Tells both parties of every unfinished proposal how long they have left.
+    far=False covers deals expiring within 2 days, far=True the ones with more time.
     """
-    return {"server_datetime": str(datetime.datetime.now(datetime.timezone.utc)).replace(" ", "T")}
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for snap in db.collection("transactions").where("status", "in", _REMINDER_STATUSES).get():
+        deal = snap.to_dict() or {}
+        limit = deal.get("timeLimit")
+        deal_id, status_id = deal.get("transactionId"), deal.get("statusId")
+        members = deal.get("members") or {}
+        if not limit or not deal_id or not status_id:
+            continue
+        remaining = limit - now
+        if remaining.total_seconds() <= 0 or (remaining.days > 2) != far:
+            continue
+        try:
+            status = db.collection("transactions").document(deal_id).collection("status").document(status_id).get().to_dict() or {}
+            time_left = f"{remaining.days} días" if remaining.days > 0 else f"{int(remaining.total_seconds() // 3600)} horas"
+            users = {
+                role: db.collection("users").document(members[role]).get()
+                for role in ("buyerId", "sellerId") if members.get(role)
+            }
+            names = {role: _display_name(snap_) for role, snap_ in users.items()}
+            for role, other, confirmed in (
+                ("buyerId", "sellerId", status.get("buyerConfirmation")),
+                ("sellerId", "buyerId", status.get("sellerConfirmation")),
+            ):
+                if role not in users:
+                    continue
+                _push_to_user(
+                    members[role],
+                    f"Te quedan {time_left} para {'Concretar' if confirmed else 'Aceptar'} un Trato con {names.get(other, '')}",
+                    f"Estatus: {deal.get('status')}, Monto: ${deal.get('amount')} mxn.\n{status.get('details') or ''}",
+                    {
+                        "message": f"Tienes una nueva actualización de un Trato con {names.get(other, '')}",
+                        "status": str(deal.get("status") or ""),
+                        "transaction": json.dumps({
+                            "transactionId": deal_id,
+                            "statusId": status_id,
+                            "details": status.get("details"),
+                        }),
+                    },
+                )
+        except Exception as e:
+            print(f"_send_deal_reminders: deal {deal_id} failed: {e}")
+
 
 @scheduler_fn.on_schedule(schedule="0 */6 * * *")
 def send_reminder(_) -> None:
-    """
-    updates the remaining time on the firestore database for all in progress transactions
-    runs every 10 minutes, so that if a deal expired, cancels it and x number of
-      times in a day user will get notified that the deal is abou to expire
-    Args:
-        event (scheduler_fn.ScheduledEvent): _description_
-    """
-    db = firestore.client()
-    transactions = db.collection("transactions").where("status", "in", ["Aceptado", "Enviado"])
-    transactions_list = transactions.get()
-    for transac in transactions_list:
-        transaction_dict = transac.to_dict()
-        time_rem = transaction_dict.get('timeLimit') - datetime.datetime.now(datetime.timezone.utc)
-        minutes, _ = divmod(time_rem.days * 1400*60 + time_rem.seconds, 60)
-        if minutes <= 0:
-            continue
-        if time_rem.days > 2:
-            continue
-        status = db.collection("transactions").document(transaction_dict.get("transactionId")).collection("status").document(
-                                                                                        transaction_dict.get("statusId")
-                                                                                        ).get()
-        status_dict = status.to_dict()
-        buyer_doc = db.collection("users").document(transaction_dict.get("members")["buyerId"])
-        buyer = buyer_doc.get().to_dict()
-        seller_doc = db.collection("users").document(transaction_dict.get("members")["sellerId"])
-        seller = seller_doc.get().to_dict()
-        time_result = f"{time_rem.days} días" if time_rem.days>0 else f"{minutes//60} horas"
-        if buyer.get("tokens"):
-            msg = messaging.send_each_for_multicast(
-                multicast_message=messaging.MulticastMessage(
-                    notification=messaging.Notification(
-                        title=f"Te quedan {time_result} para {"Aceptar" if not status_dict.get("buyerConfirmation") else "Concretar"} un Trato con {seller.get("displayName")}",
-                        body=f"Estatus: {transaction_dict.get("status")}, Monto: ${transaction_dict.get("amount")} mxn.\n{status_dict.get("details")}"
-                    ),
-                    tokens=buyer.get("tokens"),
-                    data={
-                        "message": f"Tienes una nueva actualización de un Trato con {seller.get("displayName")}",
-                        "status": transaction_dict.get("status"),
-                        "transaction": json.dumps({
-                            "transactionId": transaction_dict.get("transactionId"),
-                            "statusId": transaction_dict.get("statusId"),
-                            "details": status_dict.get("details"),
-                        })
-                    },
-                    android=messaging.AndroidConfig(priority='high')
-                )
-            )
-            print(msg.failure_count)
-            tokens_to_erase = []
-            if msg.failure_count>0:
-                for index, response in enumerate(msg.responses):
-                    if response.success:
-                        continue
-                    print(response.exception)
-                    print(response.exception.code)
-                    if response.exception.code == 'NOT_FOUND':
-                        tokens_to_erase.append(index)
-            new_tokens = [token for ind, token in enumerate(buyer.get("tokens")) if ind not in tokens_to_erase]
-            buyer_doc.update({
-                "tokens": new_tokens
-            })
-        if not seller.get("tokens"):
-            return
-        msg2 = messaging.send_each_for_multicast(
-            multicast_message=messaging.MulticastMessage(
-                tokens=seller.get("tokens"),
-                notification=messaging.Notification(
-                    title=f"Te quedan {time_result} para {"Aceptar" if not status_dict.get("sellerConfirmation") else "Concretar"} un Trato con {buyer.get("displayName")}",
-                    body=f"Estatus: {status_dict.get("status")}, Monto: ${transaction_dict.get("amount")} mxn.\n{status_dict.get("details")}"
-                ),
-                data={
-                    "message": f"Tienes una nueva actualización de un Trato con {buyer.get("displayName")}",
-                    "status": status_dict.get("status"),
-                    "transaction": json.dumps({
-                        "transactionId": transaction_dict.get("transactionId"),
-                        "statusId": transaction_dict.get("statusId"),
-                        "details": status_dict.get("details"),
-                    })
-                },
-                android=messaging.AndroidConfig(priority='high')
-            )
-        )
-        tokens_to_erase = []
-        print(msg2.failure_count)
-        if msg2.failure_count>0:
-            for index, response in enumerate(msg2.responses):
-                if response.success:
-                    continue
-                if response.exception.code == 'NOT_FOUND':
-                    tokens_to_erase.append(index)
-        new_tokens = [token for ind, token in enumerate(seller.get("tokens")) if ind not in tokens_to_erase]
-        seller_doc.update({
-            "tokens": new_tokens
-        })
+    """Every 6 hours: reminds users of deals that expire within 2 days."""
+    _send_deal_reminders(far=False)
+
 
 @scheduler_fn.on_schedule(schedule="0 7 */2 * *")
 def send_reminder_days(_) -> None:
-    """
-    updates the remaining time on the firestore database for all in progress transactions
-    runs every 10 minutes, so that if a deal expired, cancels it and x number of
-      times in a day user will get notified that the deal is abou to expire
-    Args:
-        event (scheduler_fn.ScheduledEvent): _description_
-    """
-    db = firestore.client()
-    transactions = db.collection("transactions").where("status", "in", ["Aceptado", "Enviado"])
-    transactions_list = transactions.get()
-    for transac in transactions_list:
-        transaction_dict = transac.to_dict()
-        time_rem = transaction_dict.get('timeLimit') - datetime.datetime.now(datetime.timezone.utc)
-        minutes, _ = divmod(time_rem.days * 1400*60 + time_rem.seconds, 60)
-        if minutes <= 0:
-            continue
-        if time_rem.days <= 2:
-            continue
-        status = db.collection("transactions").document(transaction_dict.get("transactionId")).collection("status").document(
-                                                                                        transaction_dict.get("statusId")
-                                                                                        ).get()
-        status_dict = status.to_dict()
-        buyer_doc = db.collection("users").document(transaction_dict.get("members")["buyerId"])
-        buyer = buyer_doc.get().to_dict()
-        seller_doc = db.collection("users").document(transaction_dict.get("members")["sellerId"])
-        seller = seller_doc.get().to_dict()
-        time_result = f"{time_rem.days} días" if time_rem.days>0 else f"{minutes//60} horas"
-        if buyer.get("tokens"):
-            msg = messaging.send_each_for_multicast(
-                multicast_message=messaging.MulticastMessage(
-                    notification=messaging.Notification(
-                        title=f"Te quedan {time_result} para {"Aceptar" if not status_dict.get("buyerConfirmation") else "Concretar"} un Trato con {seller.get("displayName")}",
-                        body=f"Estatus: {transaction_dict.get("status")}, Monto: ${transaction_dict.get("amount")} mxn.\n{status_dict.get("details")}"
-                    ),
-                    tokens=buyer.get("tokens"),
-                    data={
-                        "message": f"Tienes una nueva actualización de un Trato con {seller.get("displayName")}",
-                        "status": transaction_dict.get("status"),
-                        "transaction": json.dumps({
-                            "transactionId": transaction_dict.get("transactionId"),
-                            "statusId": transaction_dict.get("statusId"),
-                            "details": status_dict.get("details"),
-                        })
-                    },
-                    android=messaging.AndroidConfig(priority='high')
-                )
-            )
-            print(msg.failure_count)
-            tokens_to_erase = []
-            if msg.failure_count>0:
-                for index, response in enumerate(msg.responses):
-                    if response.success:
-                        continue
-                    print(response.exception)
-                    print(response.exception.code)
-                    if response.exception.code == 'NOT_FOUND':
-                        tokens_to_erase.append(index)
-            new_tokens = [token for ind, token in enumerate(buyer.get("tokens")) if ind not in tokens_to_erase]
-            buyer_doc.update({
-                "tokens": new_tokens
-            })
-        if not seller.get("tokens"):
-            return
-        msg2 = messaging.send_each_for_multicast(
-            multicast_message=messaging.MulticastMessage(
-                tokens=seller.get("tokens"),
-                notification=messaging.Notification(
-                    title=f"Te quedan {time_result} para {"Aceptar" if not status_dict.get("sellerConfirmation") else "Concretar"} un Trato con {buyer.get("displayName")}",
-                    body=f"Estatus: {status_dict.get("status")}, Monto: ${transaction_dict.get("amount")} mxn.\n{status_dict.get("details")}"
-                ),
-                data={
-                    "message": f"Tienes una nueva actualización de un Trato con {buyer.get("displayName")}",
-                    "status": status_dict.get("status"),
-                    "transaction": json.dumps({
-                        "transactionId": transaction_dict.get("transactionId"),
-                        "statusId": transaction_dict.get("statusId"),
-                        "details": status_dict.get("details"),
-                    })
-                },
-                android=messaging.AndroidConfig(priority='high')
-            )
-        )
-        tokens_to_erase = []
-        print(msg2.failure_count)
-        if msg2.failure_count>0:
-            for index, response in enumerate(msg2.responses):
-                if response.success:
-                    continue
-                if response.exception.code == 'NOT_FOUND':
-                    tokens_to_erase.append(index)
-        new_tokens = [token for ind, token in enumerate(seller.get("tokens")) if ind not in tokens_to_erase]
-        seller_doc.update({
-            "tokens": new_tokens
-        })
+    """Every other day: reminds users of deals that still have more than 2 days left."""
+    _send_deal_reminders(far=True)
+
 
 @scheduler_fn.on_schedule(schedule="1 */1 * * *")
 def update_remaining_hours(_) -> None:
-    """
-    updates the remaining time on the firestore database for all in progress transactions
-    runs every 10 minutes, so that if a deal expired, cancels it and x number of
-      times in a day user will get notified that the deal is abou to expire
-    Args:
-        event (scheduler_fn.ScheduledEvent): _description_
-    """
-    db = firestore.client()
+    """Hourly: cancels unpaid proposals whose time limit is about to run out."""
     transactions = db.collection("transactions").where("status", "in", ["Aceptado", "Enviado"])
     transactions_list = transactions.get()
     for transac in transactions_list:
@@ -301,7 +157,6 @@ def send_message_notifications(event: firestore_fn.Event[firestore_fn.DocumentSn
         print(f"an error in event data occurred {ky}")
         return
 
-    db = firestore.client()
 
     # --- 1. IDEMPOTENCY & TRANSACTION LOCKING HANDLING ---
     chat_ref = db.collection("chats").document(chat_id)
@@ -316,7 +171,7 @@ def send_message_notifications(event: firestore_fn.Event[firestore_fn.DocumentSn
         chat_snapshot = chat_document.get(transaction=transaction_db)
         if not chat_snapshot.exists:
             print(f"Chat {chat_id} does not exist")
-            return None, {}, [], []
+            return None, {}, []
 
         chat_data = chat_snapshot.to_dict()
 
@@ -544,7 +399,6 @@ def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot 
         return
 
     print("finished validating the event data")
-    db = firestore.client()
     # --- 1. IDEMPOTENCY & TRANSACTION LOCKING HANDLING ---
     transaction_document = db.collection("transactions").document(transaction_id)
     
@@ -658,7 +512,7 @@ def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot 
     # If this execution is a duplicate, stop right here before sending double notifications
     if not is_new_execution:
         return
-    if status == "Completado" and (buyer_rating is not None or seller_rating is not None):
+    if buyer_rating is not None or seller_rating is not None:
         return
     print("validating previous state id")
     previous_state = {}
@@ -708,6 +562,11 @@ def update_transactions(event: firestore_fn.Event[firestore_fn.DocumentSnapshot 
         title_buyer = '🤝¡Trato finalizado con éxito!'
         body_buyer = f'Paklan verificó los productos y el pago fue liberado a {seller.get("displayName")}. ¡Gracias por formar parte!'
         body_seller = f'Paklan verificó los productos y el pago de {buyer.get("displayName")} fue transferido a tu cuenta. ¡Gracias por formar parte!'
+    if status == DELIVERY_STATUS:
+        title_seller = '💸 Pago liberado'
+        title_buyer = '📦 Tu producto va a ser enviado'
+        body_buyer = f'Paklan verificó los productos de {seller.get("displayName")} y liberó el pago. Te enviaremos el producto a tu dirección.'
+        body_seller = f'El pago de {buyer.get("displayName")} fue transferido a tu cuenta. Ya puedes calificar al comprador.'
     if status == 'Liberar':
         title_seller = '📦 Productos verificados'
         title_buyer = '📦 Productos verificados'
@@ -836,10 +695,77 @@ def _require_auth(req: https_fn.CallableRequest) -> str:
     return req.auth.uid
 
 
-def _calculate_fees(amount: int) -> tuple[int, int]:
-    """Split a charge amount (in cents) into (platform_fee, seller_amount)."""
-    platform_fee = round(amount * PLATFORM_FEE_PERCENTAGE)
-    return platform_fee, amount - platform_fee
+def _stripe_failure(e: Exception, message: str = "No se pudo completar la operación con el procesador de pagos.") -> https_fn.HttpsError:
+    """Logs the real Stripe error and returns a generic one, so internals never reach the client."""
+    print(f"Stripe error: {type(e).__name__}: {e}")
+    return https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, message)
+
+
+def _stripe_error_code(e: Exception) -> str:
+    """Short, non-sensitive reason stored on payment docs (the full error goes to the logs)."""
+    print(f"Stripe error: {type(e).__name__}: {e}")
+    return str(getattr(e, "code", None) or type(e).__name__)
+
+
+def _onboarding_redirect_url(result: str) -> str:
+    project = os.environ.get("GCLOUD_PROJECT") or os.environ.get("GOOGLE_CLOUD_PROJECT")
+    if not project:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, "Onboarding is not configured.")
+    return f"https://{REGION.value}-{project}.cloudfunctions.net/stripe_onboarding_redirect?result={result}"
+
+
+def _require_param(req: https_fn.CallableRequest, name: str):
+    value = (req.data or {}).get(name)
+    if not value:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, f"{name} is required.")
+    return value
+
+
+def _reuse_pending_payment(pending_docs, total: int, mark_paid, build_response):
+    """
+    Walks the buyer's pending payments for a deal/trade. Returns the response to send when one
+    already succeeded or can be reused, otherwise cancels the stale ones and returns None.
+    Raises stripe errors; callers wrap them.
+    """
+    for doc in pending_docs:
+        info = doc.to_dict() or {}
+        if not info.get("paymentIntentId"):
+            doc.reference.update({"status": "canceled", "updatedAt": firestore.SERVER_TIMESTAMP})
+            continue
+        existing_pi = stripe.PaymentIntent.retrieve(info["paymentIntentId"])
+        if existing_pi.status == "succeeded":
+            mark_paid(doc.reference, existing_pi)
+            return {"success": True, "alreadyPaid": True}
+        if existing_pi.status in _PI_REUSABLE_STATUSES and existing_pi.amount == total:
+            return build_response(doc.id, existing_pi)
+        if existing_pi.status in _PI_REUSABLE_STATUSES or existing_pi.status == "processing":
+            stripe.PaymentIntent.cancel(existing_pi.id)
+        doc.reference.update({"status": "canceled", "updatedAt": firestore.SERVER_TIMESTAMP})
+    return None
+
+
+def _confirm_payment(uid: str, id_field: str, target_id: str, mark_paid) -> dict:
+    """Verifies with Stripe the buyer's PaymentIntent for a deal/trade after the PaymentSheet closes."""
+    payments = (
+        db.collection("paymentTransactions")
+        .where(id_field, "==", target_id)
+        .where("buyerId", "==", uid)
+        .stream()
+    )
+    last_status = None
+    for doc in payments:
+        info = doc.to_dict() or {}
+        if info.get("status") not in ("pending", "succeeded") or not info.get("paymentIntentId"):
+            continue
+        try:
+            payment_intent = stripe.PaymentIntent.retrieve(info["paymentIntentId"])
+        except stripe.error.StripeError as e:
+            raise _stripe_failure(e)
+        last_status = payment_intent.status
+        if payment_intent.status == "succeeded":
+            mark_paid(doc.reference, payment_intent)
+            return {"paid": True, "status": "succeeded"}
+    return {"paid": False, "status": last_status}
 
 
 def _get_or_create_customer(uid: str, email: str | None) -> str:
@@ -872,9 +798,7 @@ def create_connected_account(req: https_fn.CallableRequest) -> dict:
     uid = _require_auth(req)
     stripe.api_key = STRIPE_SECRET_KEY.value
 
-    email = req.data.get("email") or req.auth.token.get("email")
-    country = req.data.get("country", "MX")
-    account_type = req.data.get("accountType", "express")
+    email = req.auth.token.get("email")
 
     user_ref = db.collection("users").document(uid)
     user_snap = user_ref.get()
@@ -886,8 +810,8 @@ def create_connected_account(req: https_fn.CallableRequest) -> dict:
 
     try:
         account = stripe.Account.create(
-            type=account_type,
-            country=country,
+            type="express",
+            country="MX",
             email=email,
             capabilities={
                 "card_payments": {"requested": True},
@@ -897,11 +821,11 @@ def create_connected_account(req: https_fn.CallableRequest) -> dict:
             metadata={"firebaseUserId": uid},
         )
     except stripe.error.StripeError as e:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
+        raise _stripe_failure(e)
 
     db.collection("connectedAccounts").document(account.id).set({
         "userId": uid,
-        "accountType": account_type,
+        "accountType": "express",
         "chargesEnabled": account.charges_enabled,
         "payoutsEnabled": account.payouts_enabled,
         "onboardingComplete": False,
@@ -947,16 +871,14 @@ def create_account_link(req: https_fn.CallableRequest) -> dict:
     stripe.api_key = STRIPE_SECRET_KEY.value
 
     account_id = req.data.get("accountId")
-    return_url = req.data.get("returnUrl")
-    refresh_url = req.data.get("refreshUrl")
 
     if not account_id:
         raise https_fn.HttpsError(
             https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "accountId is required."
         )
 
-    account_snap = db.collection("connectedAccounts").document(account_id).get()
-    if not account_snap.exists or account_snap.to_dict().get("userId") != uid:
+    account_snap = db.collection("connectedAccounts").document(str(account_id)).get()
+    if not account_snap.exists or (account_snap.to_dict() or {}).get("userId") != uid:
         raise https_fn.HttpsError(
             https_fn.FunctionsErrorCode.PERMISSION_DENIED, "Not your account."
         )
@@ -964,12 +886,12 @@ def create_account_link(req: https_fn.CallableRequest) -> dict:
     try:
         link = stripe.AccountLink.create(
             account=account_id,
-            refresh_url=refresh_url,
-            return_url=return_url,
+            refresh_url=_onboarding_redirect_url("refresh"),
+            return_url=_onboarding_redirect_url("return"),
             type="account_onboarding",
         )
     except stripe.error.StripeError as e:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
+        raise _stripe_failure(e)
 
     return {"success": True, "url": link.url}
 
@@ -993,14 +915,15 @@ def get_account_status(req: https_fn.CallableRequest) -> dict:
     try:
         account = stripe.Account.retrieve(account_id)
     except stripe.error.StripeError as e:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
+        raise _stripe_failure(e)
 
-    db.collection("connectedAccounts").document(account_id).update({
+    db.collection("connectedAccounts").document(account_id).set({
+        "userId": uid,
         "chargesEnabled": account.charges_enabled,
         "payoutsEnabled": account.payouts_enabled,
         "onboardingComplete": account.details_submitted,
         "updatedAt": firestore.SERVER_TIMESTAMP,
-    })
+    }, merge=True)
 
     if account.payouts_enabled:
         _release_pending_payouts(uid)
@@ -1019,112 +942,6 @@ def get_account_status(req: https_fn.CallableRequest) -> dict:
 # PAYMENTS
 # ============================================================================
 
-@https_fn.on_call(
-    max_instances=40,
-    memory=256,
-    timeout_sec=30,
-    region=REGION,
-    secrets=[STRIPE_SECRET_KEY],
-)
-def create_payment_intent(req: https_fn.CallableRequest) -> dict:
-    uid = _require_auth(req)
-    stripe.api_key = STRIPE_SECRET_KEY.value
-
-    amount = req.data.get("amount")
-    currency = req.data.get("currency", "usd")
-    seller_id = req.data.get("sellerId")
-    description = req.data.get("description")
-    metadata = req.data.get("metadata") or {}
-
-    if not isinstance(amount, int) or amount <= 0:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "amount must be a positive integer (cents)."
-        )
-    if not seller_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "sellerId is required."
-        )
-
-    seller_snap = db.collection("users").document(seller_id).get()
-    if not seller_snap.exists:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Seller not found.")
-
-    connected_account_id = seller_snap.to_dict().get("stripeConnectedAccountId")
-    if not connected_account_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-            "Seller has not completed onboarding.",
-        )
-
-    account_snap = db.collection("connectedAccounts").document(connected_account_id).get()
-    if not account_snap.exists or not account_snap.to_dict().get("chargesEnabled"):
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-            "Seller account is not ready to accept payments.",
-        )
-
-    platform_fee, seller_amount = _calculate_fees(amount)
-    customer_id = _get_or_create_customer(uid, req.auth.token.get("email"))
-
-    # Pre-generate a stable ID: used as both the idempotency key and the
-    # Firestore transaction doc ID, so retries never double-charge or
-    # double-write.
-    transaction_id = str(uuid.uuid4())
-
-    transaction_ref = db.collection("paymentTransactions").document(transaction_id)
-    transaction_ref.set({
-        "buyerId": uid,
-        "sellerId": seller_id,
-        "sellerStripeAccountId": connected_account_id,
-        "amount": amount,
-        "platformFee": platform_fee,
-        "sellerAmount": seller_amount,
-        "currency": currency,
-        "status": "pending",
-        "paymentIntentId": None,
-        "transferId": None,
-        "description": description,
-        "metadata": metadata,
-        "createdAt": firestore.SERVER_TIMESTAMP,
-        "updatedAt": firestore.SERVER_TIMESTAMP,
-    })
-
-    try:
-        payment_intent = stripe.PaymentIntent.create(
-            amount=amount,
-            currency=currency,
-            customer=customer_id,
-            application_fee_amount=platform_fee,
-            transfer_data={"destination": connected_account_id},
-            description=description or "Platform transaction",
-            metadata={
-                "buyerId": uid,
-                "sellerId": seller_id,
-                "transactionId": transaction_id,
-                **{k: str(v) for k, v in metadata.items()},
-            },
-            idempotency_key=transaction_id,
-        )
-    except stripe.error.StripeError as e:
-        transaction_ref.update({"status": "failed", "updatedAt": firestore.SERVER_TIMESTAMP})
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
-
-    transaction_ref.update({
-        "paymentIntentId": payment_intent.id,
-        "updatedAt": firestore.SERVER_TIMESTAMP,
-    })
-
-    return {
-        "success": True,
-        "clientSecret": payment_intent.client_secret,
-        "paymentIntentId": payment_intent.id,
-        "transactionId": transaction_id,
-        "amount": amount,
-        "platformFee": platform_fee,
-        "sellerAmount": seller_amount,
-    }
-
-
 # ============================================================================
 # DEAL PAYMENTS (escrow: separate charges and transfers)
 # ============================================================================
@@ -1133,10 +950,9 @@ def create_payment_intent(req: https_fn.CallableRequest) -> dict:
 #    (paymentTransferred=True) and notifies the seller to ship to Paklan.
 #    Paklan verifies the products and manually sets transactions/{id}.status
 #    to "Liberar"; release_deal_on_liberar then transfers the seller's amount
-#    (Paklan keeps the commission) and the server writes "Completado".
-# 3. When the buyer releases the payment (status "Completado", paymentDone=True)
-#    the seller's part is transferred to their connected account.
-# 4. If the deal is cancelled after being paid, the buyer is refunded the agreed amount plus IVA (shipping and Paklan fee are kept).
+#    (Paklan keeps the commission) and writes "En entrega" (or "Completado" when there
+#    is nothing left to deliver). Paklan marks the shipment delivered -> "Completado".
+# 3. If the deal is cancelled after being paid, the buyer is refunded the agreed amount plus IVA (shipping and Paklan fee are kept).
 
 DEAL_CURRENCY = "mxn"
 IN_PERSON = "En persona"
@@ -1229,6 +1045,18 @@ def _stripe_field(obj, name):
     return getattr(obj, name, None)
 
 
+def _claim(ref, field: str) -> bool:
+    """Atomically sets `field` on the doc; True only for the caller that set it first."""
+    @firestore.transactional
+    def _apply(txn):
+        if (ref.get(transaction=txn).to_dict() or {}).get(field):
+            return False
+        txn.update(ref, {field: True})
+        return True
+
+    return _apply(db.transaction())
+
+
 def _mark_deal_paid(payment_ref, payment_intent) -> None:
     """Idempotent: records the payment and moves the deal to 'Depositado' (Trato Pagado)."""
     snap = payment_ref.get()
@@ -1249,12 +1077,26 @@ def _mark_deal_paid(payment_ref, payment_intent) -> None:
     current = deal_ref.collection("status").document(status_id).get().to_dict() if status_id else {}
     if (current or {}).get("paymentTransferred"):
         return
+    # The webhook and confirm_deal_payment can arrive together; only one may open the fulfillment.
+    if not _claim(payment_ref, "dealPaidApplied"):
+        return
     in_person = deal.get("typeOfDeal") == IN_PERSON
+    if not in_person:
+        members = deal.get("members") or {}
+        deal_ref.update({
+            "shipments": {"deal": _new_shipment(members.get("sellerId"), members.get("buyerId"))},
+            "fulfillmentOpen": True,
+        })
+        _notify_user(
+            members.get("sellerId"), "transaction", deal_id, "fulfillment_paid",
+            "Pago recibido",
+            f"{deal.get('name') or 'Tu trato'} fue pagado. Paklan te enviará una guía prepagada para que envíes el producto al Centro de verificación Paklan.",
+        )
     _append_deal_status(deal_id, {
         "status": "Depositado",
         "details": "Pago recibido y resguardado por Paklan. El comprador debe mostrar su código QR al vendedor al recibir el producto."
         if in_person else
-        "Pago recibido y resguardado por Paklan. El vendedor debe enviar los productos a la bodega de Paklan para su verificación.",
+        "Pago recibido y resguardado por Paklan. El trato pasó a revisión en Administración; el vendedor recibirá una guía prepagada para enviar el producto al Centro de verificación Paklan.",
         "paymentTransferred": True,
         "paymentDone": False,
         "cancelled": False,
@@ -1318,7 +1160,7 @@ def _transfer_seller_funds(payment_ref, data: dict, target_type: str, target_id:
     except stripe.error.StripeError as e:
         payment_ref.update({
             "payoutStatus": "transfer_failed",
-            "payoutError": str(e),
+            "payoutError": _stripe_error_code(e),
             "updatedAt": firestore.SERVER_TIMESTAMP,
         })
         return False
@@ -1331,6 +1173,17 @@ def _transfer_seller_funds(payment_ref, data: dict, target_type: str, target_id:
     return True
 
 
+DELIVERY_STATUS = "En entrega"  # funds released to the seller, Paklan still has to deliver to the buyer
+
+
+def _awaits_delivery(deal: dict) -> bool:
+    """True when the deal has Paklan shipments that are not all delivered yet."""
+    if deal.get("typeOfDeal") == IN_PERSON:
+        return False
+    shipments = deal.get("shipments") or {}
+    return bool(shipments) and not all(item.get("stage") == "delivered" for item in shipments.values())
+
+
 def _release_deal_payment(deal_id: str) -> None:
     payment_ref, data = _find_deal_payment(deal_id, "succeeded")
     if payment_ref is None or data.get("transferId"):
@@ -1340,6 +1193,19 @@ def _release_deal_payment(deal_id: str) -> None:
         return
 
     if not _transfer_seller_funds(payment_ref, data, "deal", deal_id):
+        return
+    # The Liberar trigger and the onboarding payout retry can both get here; write the status once.
+    if not _claim(payment_ref, "releaseStatusWritten"):
+        return
+    if _awaits_delivery(deal):
+        # The deal is only "Completado" once Paklan marks the shipment as delivered.
+        _append_deal_status(deal_id, {
+            "status": DELIVERY_STATUS,
+            "details": "Productos verificados por Paklan. El pago fue transferido al vendedor; Paklan enviará el producto al comprador.",
+            "paymentTransferred": True,
+            "paymentDone": False,
+            "cancelled": False,
+        })
         return
     _append_deal_status(deal_id, {
         "status": "Completado",
@@ -1375,6 +1241,8 @@ def _refund_deal_payment(deal_id: str) -> None:
         deal = db.collection("transactions").document(deal_id).get().to_dict() or {}
         iva = _to_cents((deal.get("feeBreakdown") or {}).get("iva"))
     refund_amount = int(data.get("sellerAmount") or 0) + int(iva or 0)
+    if data.get("fullRefund"):
+        refund_amount = int(data.get("amount") or 0)
     refund_id = None
     if refund_amount > 0:
         try:
@@ -1386,7 +1254,7 @@ def _refund_deal_payment(deal_id: str) -> None:
             )
             refund_id = refund.id
         except stripe.error.StripeError as e:
-            payment_ref.update({"refundError": str(e), "updatedAt": firestore.SERVER_TIMESTAMP})
+            payment_ref.update({"refundError": _stripe_error_code(e), "updatedAt": firestore.SERVER_TIMESTAMP})
             return
     payment_ref.update({
         "status": "refunded",
@@ -1398,7 +1266,9 @@ def _refund_deal_payment(deal_id: str) -> None:
         user_id=data.get("buyerId"),
         notif_type="payment_refunded",
         title="Pago reembolsado",
-        body="El trato fue cancelado y se reembolsará el monto acordado más el IVA. El envío y la comisión de Paklan no son reembolsables.",
+        body="El trato fue cancelado y se reembolsará el total de tu pago."
+        if data.get("fullRefund") else
+        "El trato fue cancelado y se reembolsará el monto acordado más el IVA. El envío y la comisión de Paklan no son reembolsables.",
         target_type="transaction",
         target_id=deal_id,
     )
@@ -1415,11 +1285,7 @@ def create_deal_payment_intent(req: https_fn.CallableRequest) -> dict:
     uid = _require_auth(req)
     stripe.api_key = STRIPE_SECRET_KEY.value
 
-    deal_id = req.data.get("transactionId")
-    if not deal_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "transactionId is required."
-        )
+    deal_id = _require_param(req, "transactionId")
 
     deal_ref = db.collection("transactions").document(deal_id)
     deal_snap = deal_ref.get()
@@ -1454,6 +1320,8 @@ def create_deal_payment_intent(req: https_fn.CallableRequest) -> dict:
             https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "Invalid deal amount."
         )
     _store_deal_fee(deal_ref, breakdown)
+    if deal.get("typeOfDeal") != IN_PERSON:
+        _store_shipping_address(deal_id, uid, _address_snapshot(uid, req.data.get("addressId")))
 
     def _payload(payment_id, payment_intent):
         return {
@@ -1468,26 +1336,15 @@ def create_deal_payment_intent(req: https_fn.CallableRequest) -> dict:
         }
 
     try:
-        stale = (
+        reused = _reuse_pending_payment(
             db.collection("paymentTransactions")
             .where("dealId", "==", deal_id)
             .where("status", "==", "pending")
-            .stream()
+            .stream(),
+            total, _mark_deal_paid, _payload,
         )
-        for doc in stale:
-            info = doc.to_dict() or {}
-            if not info.get("paymentIntentId"):
-                doc.reference.update({"status": "canceled", "updatedAt": firestore.SERVER_TIMESTAMP})
-                continue
-            existing_pi = stripe.PaymentIntent.retrieve(info["paymentIntentId"])
-            if existing_pi.status == "succeeded":
-                _mark_deal_paid(doc.reference, existing_pi)
-                return {"success": True, "alreadyPaid": True}
-            if existing_pi.status in _PI_REUSABLE_STATUSES and existing_pi.amount == total:
-                return _payload(doc.id, existing_pi)
-            if existing_pi.status in _PI_REUSABLE_STATUSES or existing_pi.status == "processing":
-                stripe.PaymentIntent.cancel(existing_pi.id)
-            doc.reference.update({"status": "canceled", "updatedAt": firestore.SERVER_TIMESTAMP})
+        if reused:
+            return reused
 
         customer_id = _get_or_create_customer(uid, req.auth.token.get("email"))
         payment_id = str(uuid.uuid4())
@@ -1527,7 +1384,7 @@ def create_deal_payment_intent(req: https_fn.CallableRequest) -> dict:
             idempotency_key=payment_id,
         )
     except stripe.error.StripeError as e:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
+        raise _stripe_failure(e)
 
     payment_ref.update({
         "paymentIntentId": payment_intent.id,
@@ -1548,32 +1405,9 @@ def confirm_deal_payment(req: https_fn.CallableRequest) -> dict:
     uid = _require_auth(req)
     stripe.api_key = STRIPE_SECRET_KEY.value
 
-    deal_id = req.data.get("transactionId")
-    if not deal_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "transactionId is required."
-        )
+    deal_id = _require_param(req, "transactionId")
 
-    payments = (
-        db.collection("paymentTransactions")
-        .where("dealId", "==", deal_id)
-        .where("buyerId", "==", uid)
-        .stream()
-    )
-    last_status = None
-    for doc in payments:
-        info = doc.to_dict() or {}
-        if info.get("status") not in ("pending", "succeeded") or not info.get("paymentIntentId"):
-            continue
-        try:
-            payment_intent = stripe.PaymentIntent.retrieve(info["paymentIntentId"])
-        except stripe.error.StripeError as e:
-            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
-        last_status = payment_intent.status
-        if payment_intent.status == "succeeded":
-            _mark_deal_paid(doc.reference, payment_intent)
-            return {"paid": True, "status": "succeeded"}
-    return {"paid": False, "status": last_status}
+    return _confirm_payment(uid, "dealId", deal_id, _mark_deal_paid)
 
 
 @firestore_fn.on_document_created(
@@ -1676,6 +1510,8 @@ def _refund_trade_payment(payment_ref, data: dict) -> None:
         return
     # Only the money added to the trade is refunded; shipping and fees are not.
     refund_amount = int(data.get("moneyAmount") or 0)
+    if data.get("fullRefund"):
+        refund_amount = int(data.get("amount") or 0)
     refund_id = None
     if refund_amount > 0:
         try:
@@ -1687,7 +1523,7 @@ def _refund_trade_payment(payment_ref, data: dict) -> None:
             )
             refund_id = refund.id
         except stripe.error.StripeError as e:
-            payment_ref.update({"refundError": str(e), "updatedAt": firestore.SERVER_TIMESTAMP})
+            payment_ref.update({"refundError": _stripe_error_code(e), "updatedAt": firestore.SERVER_TIMESTAMP})
             return
     payment_ref.update({
         "status": "refunded",
@@ -1699,7 +1535,7 @@ def _refund_trade_payment(payment_ref, data: dict) -> None:
         user_id=data.get("buyerId"),
         notif_type="payment_refunded",
         title="Pago reembolsado",
-        body="El trueque fue cancelado. Solo se reembolsa el dinero del trueque; el envío y las comisiones no son reembolsables." if refund_amount > 0 else "El trueque fue cancelado. El envío y las comisiones no son reembolsables.",
+        body="El trueque fue cancelado y se reembolsará el total de tu pago." if data.get("fullRefund") else "El trueque fue cancelado. Solo se reembolsa el dinero del trueque; el envío y las comisiones no son reembolsables." if refund_amount > 0 else "El trueque fue cancelado. El envío y las comisiones no son reembolsables.",
         target_type="trade",
         target_id=data.get("tradeId"),
     )
@@ -1739,7 +1575,12 @@ def _mark_trade_paid(payment_ref, payment_intent) -> None:
         updates = {flag: True, "updatedDate": firestore.SERVER_TIMESTAMP}
         if both:
             updates["status"] = "En verificación"
-            updates["details"] = "Pagos recibidos. Paklan está verificando el trueque."
+            updates["details"] = "Pagos recibidos. Cada parte enviará su producto al Centro de verificación Paklan con una guía prepagada."
+            updates["shipments"] = {
+                "traderA": _new_shipment(trade.get("traderAId"), trade.get("traderBId")),
+                "traderB": _new_shipment(trade.get("traderBId"), trade.get("traderAId")),
+            }
+            updates["fulfillmentOpen"] = True
         transaction.update(trade_ref, updates)
         return trade, "verification" if both else "paid"
 
@@ -1815,11 +1656,7 @@ def create_trade_payment_intent(req: https_fn.CallableRequest) -> dict:
     uid = _require_auth(req)
     stripe.api_key = STRIPE_SECRET_KEY.value
 
-    trade_id = req.data.get("transactionId")
-    if not trade_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "transactionId is required."
-        )
+    trade_id = _require_param(req, "transactionId")
     trade = db.collection("TransactionTrade").document(trade_id).get().to_dict()
     if not trade:
         raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Trade not found.")
@@ -1842,6 +1679,7 @@ def create_trade_payment_intent(req: https_fn.CallableRequest) -> dict:
 
     amounts = _trade_amounts(trade, uid)
     receiver_id = trade.get("traderAId") if uid == trade.get("traderBId") else trade.get("traderBId")
+    _store_shipping_address(trade_id, uid, _address_snapshot(uid, req.data.get("addressId")))
 
     def _payload(payment_id, payment_intent):
         return {
@@ -1857,27 +1695,16 @@ def create_trade_payment_intent(req: https_fn.CallableRequest) -> dict:
         }
 
     try:
-        stale = (
+        reused = _reuse_pending_payment(
             db.collection("paymentTransactions")
             .where("tradeId", "==", trade_id)
             .where("buyerId", "==", uid)
             .where("status", "==", "pending")
-            .stream()
+            .stream(),
+            amounts["total"], _mark_trade_paid, _payload,
         )
-        for doc in stale:
-            info = doc.to_dict() or {}
-            if not info.get("paymentIntentId"):
-                doc.reference.update({"status": "canceled", "updatedAt": firestore.SERVER_TIMESTAMP})
-                continue
-            existing_pi = stripe.PaymentIntent.retrieve(info["paymentIntentId"])
-            if existing_pi.status == "succeeded":
-                _mark_trade_paid(doc.reference, existing_pi)
-                return {"success": True, "alreadyPaid": True}
-            if existing_pi.status in _PI_REUSABLE_STATUSES and existing_pi.amount == amounts["total"]:
-                return _payload(doc.id, existing_pi)
-            if existing_pi.status in _PI_REUSABLE_STATUSES or existing_pi.status == "processing":
-                stripe.PaymentIntent.cancel(existing_pi.id)
-            doc.reference.update({"status": "canceled", "updatedAt": firestore.SERVER_TIMESTAMP})
+        if reused:
+            return reused
 
         customer_id = _get_or_create_customer(uid, req.auth.token.get("email"))
         payment_id = str(uuid.uuid4())
@@ -1918,7 +1745,7 @@ def create_trade_payment_intent(req: https_fn.CallableRequest) -> dict:
             idempotency_key=payment_id,
         )
     except stripe.error.StripeError as e:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
+        raise _stripe_failure(e)
 
     payment_ref.update({
         "paymentIntentId": payment_intent.id,
@@ -1939,32 +1766,9 @@ def confirm_trade_payment(req: https_fn.CallableRequest) -> dict:
     uid = _require_auth(req)
     stripe.api_key = STRIPE_SECRET_KEY.value
 
-    trade_id = req.data.get("transactionId")
-    if not trade_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "transactionId is required."
-        )
+    trade_id = _require_param(req, "transactionId")
 
-    payments = (
-        db.collection("paymentTransactions")
-        .where("tradeId", "==", trade_id)
-        .where("buyerId", "==", uid)
-        .stream()
-    )
-    last_status = None
-    for doc in payments:
-        info = doc.to_dict() or {}
-        if info.get("status") not in ("pending", "succeeded") or not info.get("paymentIntentId"):
-            continue
-        try:
-            payment_intent = stripe.PaymentIntent.retrieve(info["paymentIntentId"])
-        except stripe.error.StripeError as e:
-            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
-        last_status = payment_intent.status
-        if payment_intent.status == "succeeded":
-            _mark_trade_paid(doc.reference, payment_intent)
-            return {"paid": True, "status": "succeeded"}
-    return {"paid": False, "status": last_status}
+    return _confirm_payment(uid, "tradeId", trade_id, _mark_trade_paid)
 
 
 @firestore_fn.on_document_updated(
@@ -2002,58 +1806,6 @@ def settle_trade_payments(
     region=REGION,
     secrets=[STRIPE_SECRET_KEY],
 )
-def attach_payment_method(req: https_fn.CallableRequest) -> dict:
-    uid = _require_auth(req)
-    stripe.api_key = STRIPE_SECRET_KEY.value
-
-    payment_method_id = req.data.get("paymentMethodId")
-    if not payment_method_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "paymentMethodId is required."
-        )
-
-    customer_id = _get_or_create_customer(uid, req.auth.token.get("email"))
-
-    try:
-        stripe.PaymentMethod.attach(payment_method_id, customer=customer_id)
-
-        existing = stripe.PaymentMethod.list(customer=customer_id, type="card")
-        is_first = len(existing.data) == 1
-
-        if is_first:
-            stripe.Customer.modify(
-                customer_id,
-                invoice_settings={"default_payment_method": payment_method_id},
-            )
-
-        payment_method = stripe.PaymentMethod.retrieve(payment_method_id)
-    except stripe.error.StripeError as e:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
-
-    card = payment_method.card
-    db.collection("paymentMethods").document(payment_method_id).set({
-        "userId": uid,
-        "stripePaymentMethodId": payment_method_id,
-        "type": payment_method.type,
-        "card": {
-            "brand": card.brand,
-            "last4": card.last4,
-            "expMonth": card.exp_month,
-            "expYear": card.exp_year,
-        } if card else None,
-        "isDefault": is_first,
-        "createdAt": firestore.SERVER_TIMESTAMP,
-    })
-
-    return {"success": True, "paymentMethodId": payment_method_id, "isDefault": is_first}
-
-
-@https_fn.on_call(
-    max_instances=40,
-    memory=256,
-    region=REGION,
-    secrets=[STRIPE_SECRET_KEY],
-)
 def get_payment_methods(req: https_fn.CallableRequest) -> dict:
     uid = _require_auth(req)
     stripe.api_key = STRIPE_SECRET_KEY.value
@@ -2068,7 +1820,7 @@ def get_payment_methods(req: https_fn.CallableRequest) -> dict:
         payment_methods = stripe.PaymentMethod.list(customer=customer_id, type="card")
         customer = stripe.Customer.retrieve(customer_id)
     except stripe.error.StripeError as e:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, str(e))
+        raise _stripe_failure(e)
 
     default_id = customer.invoice_settings.default_payment_method
 
@@ -2122,7 +1874,7 @@ def stripe_webhook(req: https_fn.Request) -> https_fn.Response:
             event = stripe.Webhook.construct_event(payload, signature, secret)
             break
         except (ValueError, stripe.SignatureVerificationError) as e:
-            print(f"stripe_webhook: {name} (...{secret[-4:]}) failed: {e}")
+            print(f"stripe_webhook: {name} signature check failed: {e}")
 
     if event is None:
         print(f"stripe_webhook: invalid signature, header present={bool(signature)}, body bytes={len(payload)}")
@@ -2197,8 +1949,14 @@ def _handle_payment_intent_failed(payment_intent: dict) -> None:
     transaction_id = (payment_intent.get("metadata") or {}).get("transactionId")
     if not transaction_id:
         return
-    db.collection("paymentTransactions").document(transaction_id).update({
-        "status": "failed",
+    payment_ref = db.collection("paymentTransactions").document(transaction_id)
+    snap = payment_ref.get()
+    if not snap.exists or (snap.to_dict() or {}).get("status") != "pending":
+        return
+    # A failed attempt leaves the PaymentIntent reusable, so the payment stays 'pending'.
+    error = payment_intent.get("last_payment_error") or {}
+    payment_ref.update({
+        "lastPaymentError": str(error.get("code") or "payment_failed"),
         "updatedAt": firestore.SERVER_TIMESTAMP,
     })
 
@@ -2208,7 +1966,8 @@ def _handle_account_updated(account: dict) -> None:
     if not account_id:
         return
     account_ref = db.collection("connectedAccounts").document(account_id)
-    if not account_ref.get().exists:
+    existing = account_ref.get()
+    if not existing.exists:
         return
     account_ref.update({
         "chargesEnabled": account.get("charges_enabled", False),
@@ -2216,7 +1975,7 @@ def _handle_account_updated(account: dict) -> None:
         "onboardingComplete": account.get("details_submitted", False),
         "updatedAt": firestore.SERVER_TIMESTAMP,
     })
-    owner_id = (account_ref.get().to_dict() or {}).get("userId")
+    owner_id = (existing.to_dict() or {}).get("userId")
     if owner_id and account.get("payouts_enabled"):
         stripe.api_key = STRIPE_SECRET_KEY.value
         _release_pending_payouts(owner_id)
@@ -2343,7 +2102,7 @@ def notify_seller_on_payment_succeeded(
 def _create_notification(user_id, notif_type, title, body, target_type, target_id, extra=None) -> None:
     if not user_id:
         return
-    firestore.client().collection("notifications").add({
+    db.collection("notifications").add({
         "userId": user_id,
         "type": notif_type,
         "title": title,
@@ -2363,7 +2122,6 @@ def _resolve_chat_origin(chat_data: dict) -> tuple[str, str]:
     origin_type = chat_data.get("originType")
     if origin_type and origin_id:
         return origin_type, origin_id
-    db = firestore.client()
     for collection, kind in (
         ("SellPosts", "sell"),
         ("ISOPosts", "iso"),
@@ -2378,7 +2136,6 @@ def _resolve_chat_origin(chat_data: dict) -> tuple[str, str]:
 def _adjust_notification_counter(user_id: str, delta: int) -> None:
     if not user_id:
         return
-    db = firestore.client()
     user_ref = db.collection("users").document(user_id)
 
     @firestore.transactional
@@ -2514,6 +2271,25 @@ def _iso(value):
     return value.isoformat() if hasattr(value, "isoformat") else None
 
 
+def _serialize(value):
+    """Makes Firestore data (timestamps) safe to return from a callable."""
+    if isinstance(value, dict):
+        return {key: _serialize(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_serialize(item) for item in value]
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
+def _merge_docs(*snapshots) -> list:
+    merged: dict = {}
+    for snapshot in snapshots:
+        for doc in snapshot:
+            merged[doc.id] = doc
+    return list(merged.values())
+
+
 def _user_summary(uid: str, data: dict) -> dict:
     return {
         "uid": uid,
@@ -2538,13 +2314,20 @@ def _audit(admin_uid: str, action: str, target: str, comment: str = "") -> None:
 @https_fn.on_call(max_instances=20, memory=256, region=REGION)
 def admin_get_role(req: https_fn.CallableRequest) -> dict:
     uid = _require_auth(req)
-    return {"role": _admin_role(uid) or "none"}
+    role = _admin_role(uid)
+    if role == "owner":
+        # Lets Storage rules recognise the owner (who is not in `admins`) as staff.
+        db.collection("ownerStaff").document(uid).set({"updatedAt": firestore.SERVER_TIMESTAMP})
+    return {"role": role or "none"}
 
 
 @https_fn.on_call(max_instances=20, memory=256, region=REGION)
 def admin_list_pending_releases(req: https_fn.CallableRequest) -> dict:
     _require_admin(req)
-    deals = db.collection("transactions").where("status", "in", ["Depositado", "Liberar"]).get()
+    deals = _merge_docs(
+        db.collection("transactions").where("status", "in", ["Depositado", "Liberar", DELIVERY_STATUS]).get(),
+        db.collection("transactions").where("fulfillmentOpen", "==", True).get(),
+    )
     names: dict = {}
 
     def _name(user_id):
@@ -2572,13 +2355,21 @@ def admin_list_pending_releases(req: https_fn.CallableRequest) -> dict:
             "updatedDate": _iso(deal.get("updatedDate")),
             "payoutStatus": (payment or {}).get("payoutStatus"),
             "releaseComment": deal.get("releaseComment"),
+            "typeOfDeal": deal.get("typeOfDeal"),
+            "shipments": _serialize(deal.get("shipments") or {}),
+            "addresses": {"deal": _get_shipping_address(doc.id, members.get("buyerId"))},
         })
     for item in items:
         item["kind"] = "deal"
 
-    trades = db.collection("TransactionTrade").where(
-        filter=firestore.FieldFilter("status", "in", ["En verificación", "Liberar"])
-    ).get()
+    trades = _merge_docs(
+        db.collection("TransactionTrade").where(
+            filter=firestore.FieldFilter("status", "in", ["En verificación", "Liberar"])
+        ).get(),
+        db.collection("TransactionTrade").where(
+            filter=firestore.FieldFilter("fulfillmentOpen", "==", True)
+        ).get(),
+    )
     for doc in trades:
         trade = doc.to_dict() or {}
         trade_payout = None
@@ -2602,6 +2393,12 @@ def admin_list_pending_releases(req: https_fn.CallableRequest) -> dict:
             "updatedDate": _iso(trade.get("updatedDate")),
             "payoutStatus": trade_payout,
             "releaseComment": None,
+            "typeOfDeal": "Envío",
+            "shipments": _serialize(trade.get("shipments") or {}),
+            "addresses": {
+                "traderA": _get_shipping_address(doc.id, trade.get("traderAId")),
+                "traderB": _get_shipping_address(doc.id, trade.get("traderBId")),
+            },
         })
     items.sort(key=lambda item: item.get("updatedDate") or "")
     return {"items": items}
@@ -2641,6 +2438,12 @@ def admin_release_deal(req: https_fn.CallableRequest) -> dict:
     if payment_ref is None:
         raise https_fn.HttpsError(
             https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "No hay un pago confirmado para este trato."
+        )
+    shipment = (deal.get("shipments") or {}).get("deal")
+    if shipment and shipment.get("stage") != "approved":
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "El comprador aún no aprueba la verificación del producto.",
         )
 
     deal_ref.update({
@@ -2683,6 +2486,12 @@ def admin_complete_trade(req: https_fn.CallableRequest) -> dict:
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
                 "El trueque no está pendiente de verificación.",
+            )
+        shipments = trade.get("shipments") or {}
+        if shipments and any(item.get("stage") != "approved" for item in shipments.values()):
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "Ambas partes deben aprobar la verificación de los productos.",
             )
         has_money = bool(trade.get("money")) and trade.get("money") > 0
         transaction.update(trade_ref, {
@@ -2834,9 +2643,7 @@ def process_tax_document(req: https_fn.CallableRequest) -> dict:
     from urllib.parse import quote
     from firebase_admin import storage as admin_storage
 
-    if req.auth is None:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Authentication required.")
-    uid = req.auth.uid
+    uid = _require_auth(req)
     invalid = https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Documento inválido")
 
     try:
@@ -2879,6 +2686,1003 @@ def process_tax_document(req: https_fn.CallableRequest) -> dict:
 
 
 # ============================================================================
+# FULFILLMENT: CENTRO DE VERIFICACIÓN PAKLAN
+# ============================================================================
+# Every non "En persona" deal (and every trade) goes through the Centro de verificación:
+#   payment succeeds -> Administración attaches a prepaid guide -> the sender ships the
+#   product to the Centro -> Paklan receives and reviews it -> Paklan uploads photos/videos
+#   -> the receiver approves them -> Administración releases the deal -> Paklan ships the
+#   product from the Centro to the receiver's address.
+# State lives in `shipments` on the deal (key "deal": seller -> buyer) or on the trade
+# (keys "traderA": A -> B and "traderB": B -> A). Only these callables write it.
+
+SHIPMENT_ADDRESS_FIELDS = (
+    "label", "recipientName", "phone", "street", "extNumber", "intNumber",
+    "colonia", "postalCode", "city", "state", "references",
+)
+
+
+def _new_shipment(sender_id, receiver_id) -> dict:
+    return {
+        "senderId": sender_id,
+        "receiverId": receiver_id,
+        "stage": "awaiting_guide",
+        "createdAt": firestore.SERVER_TIMESTAMP,
+        "updatedAt": firestore.SERVER_TIMESTAMP,
+    }
+
+
+def _address_snapshot(uid: str, address_id) -> dict:
+    """Copies the user's saved address so later edits don't change an ongoing deal."""
+    if not address_id:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "Selecciona una dirección de envío para continuar.",
+        )
+    snap = db.collection("users").document(uid).collection("addresses").document(str(address_id)).get()
+    if not snap.exists:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "La dirección seleccionada ya no existe."
+        )
+    data = snap.to_dict() or {}
+    address = {key: data.get(key) or "" for key in SHIPMENT_ADDRESS_FIELDS}
+    address["addressId"] = snap.id
+    return address
+
+
+def _store_shipping_address(transaction_id: str, uid: str, address: dict) -> None:
+    """Kept apart from the deal so the counterparty never reads the other party's address."""
+    db.collection("shippingAddresses").document(f"{transaction_id}_{uid}").set({
+        **address,
+        "userId": uid,
+        "transactionId": transaction_id,
+        "updatedAt": firestore.SERVER_TIMESTAMP,
+    })
+
+
+def _get_shipping_address(transaction_id: str, uid) -> dict:
+    if not uid:
+        return {}
+    snap = db.collection("shippingAddresses").document(f"{transaction_id}_{uid}").get()
+    return _serialize(snap.to_dict() or {})
+
+
+def _notify_user(user_id, target_type: str, target_id: str, notif_type: str, title: str, body: str) -> None:
+    if not user_id:
+        return
+    _create_notification(user_id, notif_type, title, body, target_type, target_id)
+    try:
+        _push_to_user(user_id, title, body, {
+            "message": title,
+            "status": notif_type,
+            "targetType": target_type,
+            "targetId": target_id,
+        })
+    except Exception as e:
+        print(f"_notify_user push failed: {e}")
+
+
+def _fulfillment_target(req: https_fn.CallableRequest):
+    """Resolves (kind, ref, doc, shipment key, shipment) from the callable payload."""
+    kind = req.data.get("kind")
+    transaction_id = req.data.get("transactionId")
+    key = req.data.get("shipment")
+    if kind not in ("deal", "trade") or not transaction_id:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "kind and transactionId are required."
+        )
+    valid_keys = ("deal",) if kind == "deal" else ("traderA", "traderB")
+    if key not in valid_keys:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Invalid shipment.")
+    collection = "transactions" if kind == "deal" else "TransactionTrade"
+    ref = db.collection(collection).document(transaction_id)
+    doc = ref.get().to_dict() or {}
+    if not doc:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Transaction not found.")
+    shipment = (doc.get("shipments") or {}).get(key)
+    if not shipment:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "Este trato no requiere envío al Centro de verificación Paklan.",
+        )
+    return kind, ref, doc, key, shipment
+
+
+def _require_stage(shipment: dict, allowed: tuple) -> None:
+    if shipment.get("stage") not in allowed:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "El envío no está en una etapa válida para esta acción.",
+        )
+
+
+def _set_shipment(ref, key: str, fields: dict, drop: tuple = ()) -> None:
+    updates = {f"shipments.{key}.{name}": value for name, value in fields.items()}
+    for name in drop:
+        updates[f"shipments.{key}.{name}"] = firestore.DELETE_FIELD
+    updates[f"shipments.{key}.updatedAt"] = firestore.SERVER_TIMESTAMP
+    ref.update(updates)
+
+
+def _item_name(doc: dict) -> str:
+    return doc.get("name") or doc.get("productOffered") or "tu trato"
+
+
+def _tracking_text(carrier, tracking) -> str:
+    return f"{carrier} · guía {tracking}"
+
+
+def _clean_text(value, limit: int = 120) -> str:
+    return str(value or "").strip()[:limit]
+
+
+# ============================================================================
+# AUTOMATIC PACKAGE TRACKING (TrackingMore)
+# shipmentTracking/{kind}_{transactionId}_{shipment}_{inbound|outbound}
+#   inbound  = seller -> Centro de verificación Paklan (prepaid guide)
+#   outbound = Centro de verificación Paklan -> buyer
+# Written only by functions. `readers` lists who may read it (inbound: the sender,
+# outbound: the receiver, so nobody sees the other side's route); staff can read all.
+# Fields: carrier, courierCode (TrackingMore code, set once registered), trackingNumber, active, unavailable,
+# status (pending|info_received|in_transit|out_for_delivery|attempt_failed|
+# available_for_pickup|delivered|exception|expired), message, checkpoints[], lastCheckedAt.
+# The scheduler polls active docs. A delivered outbound package completes the shipment by
+# itself; if tracking is `unavailable` (provider down, invalid number, no API key) Administración
+# can still confirm the delivery manually with a note.
+# ============================================================================
+TRACKING_API_BASE = "https://api.trackingmore.com/v4"
+# TrackingMore delivery_status -> our status
+TRACKING_STATUSES = {
+    "pending": "pending",
+    "notfound": "pending",
+    "transit": "in_transit",
+    "pickup": "out_for_delivery",
+    "undelivered": "attempt_failed",
+    "delivered": "delivered",
+    "exception": "exception",
+    "expired": "expired",
+}
+# TrackingMore courier codes of the carriers Administración picks most often
+TRACKING_CARRIERS = (
+    ("estafeta", "estafeta"),
+    ("redpack", "redpack-mexico"),
+    ("paquetexpress", "paquet"),
+    ("paqueteexpress", "paquet"),
+    ("dhl", "dhl"),
+    ("fedex", "fedex"),
+    ("ups", "ups"),
+)
+# TrackingMore error codes (meta.code) that retrying will not fix: bad/deleted key, bad number or courier.
+TRACKING_PERMANENT_CODES = (401, 4001, 4002, 4012, 4013, 4014, 4015)
+TRACKING_DUPLICATE_CODES = (4016, 4101)
+TRACKING_NOT_FOUND_CODES = (4017, 4031)
+TRACKING_MAX_DAYS = 45
+TRACKING_MAX_FAILURES = 6
+TRACKING_REFRESH_COOLDOWN_S = 120
+TRACKING_MAX_CHECKPOINTS = 40
+_TRACKING_NUMBER = re.compile(r"[A-Za-z0-9-]{5,40}")
+
+
+class _TrackingError(Exception):
+    def __init__(self, code: str, permanent: bool = False):
+        super().__init__(code)
+        self.code = code
+        self.permanent = permanent
+
+
+def _carrier_code(carrier: str) -> str:
+    """TrackingMore courier code of a known carrier; '' means it must be detected from the number."""
+    text = unicodedata.normalize("NFKD", str(carrier or "").lower()).encode("ascii", "ignore").decode()
+    words = re.findall(r"[a-z0-9]+", text)
+    compact = "".join(words)
+    for name, code in TRACKING_CARRIERS:
+        if name in words or (len(name) > 4 and name in compact):
+            return code
+    return ""
+
+
+def _clean_tracking_number(value) -> str:
+    number = re.sub(r"\s+", "", str(value or ""))
+    if not _TRACKING_NUMBER.fullmatch(number):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "El número de guía no es válido."
+        )
+    return number
+
+
+def _tracking_doc_id(kind: str, transaction_id: str, key: str, direction: str) -> str:
+    return f"{kind}_{transaction_id}_{key}_{direction}"
+
+
+def _tracking_request(method: str, path: str, body: dict | list | None = None) -> tuple[int, dict]:
+    """Returns (code, payload); code is TrackingMore's meta.code, or the HTTP status if absent."""
+    api_key = TRACKINGMORE_API_KEY.value
+    if not api_key:
+        raise _TrackingError("not_configured", permanent=True)
+    request = urllib.request.Request(
+        f"{TRACKING_API_BASE}{path}",
+        data=json.dumps(body).encode() if body is not None else None,
+        method=method,
+        headers={"Tracking-Api-Key": api_key, "Content-Type": "application/json", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            status, raw = response.status, response.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except (urllib.error.URLError, TimeoutError) as e:
+        print(f"_tracking_request {method} {path} failed: {e}")
+        raise _TrackingError("network")
+    try:
+        payload = json.loads(raw or b"{}")
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else payload
+    code = meta.get("code")
+    return (code if isinstance(code, int) else status), payload
+
+
+def _provider_error(code: int) -> _TrackingError:
+    return _TrackingError(f"provider_{code}", permanent=code in TRACKING_PERMANENT_CODES)
+
+
+def _provider_item(payload: dict, number: str) -> dict | None:
+    """The tracking object of a response; `data` is a list when querying and an object when creating."""
+    data = payload.get("data")
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        data = data["items"]
+    if isinstance(data, list):
+        items = [item for item in data if isinstance(item, dict)]
+        return next((i for i in items if i.get("tracking_number") == number), items[0] if items else None)
+    return data if isinstance(data, dict) and data else None
+
+
+def _provider_get(number: str, courier: str) -> dict | None:
+    query = urllib.parse.urlencode({"tracking_numbers": number, "courier_code": courier})
+    code, payload = _tracking_request("GET", f"/trackings/get?{query}")
+    if code == 200:
+        return _provider_item(payload, number)
+    if code in TRACKING_NOT_FOUND_CODES:
+        return None
+    raise _provider_error(code)
+
+
+def _provider_detect_courier(number: str) -> str:
+    code, payload = _tracking_request("POST", "/couriers/detect", {"tracking_number": number})
+    data = payload.get("data")
+    if code == 200 and isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict) and item.get("courier_code"):
+                return str(item["courier_code"])
+    if code == 200 or code in TRACKING_NOT_FOUND_CODES:
+        raise _TrackingError("courier_unknown", permanent=True)
+    raise _provider_error(code)
+
+
+def _provider_register(number: str, carrier: str) -> tuple[str, dict]:
+    """Registers the package and returns (courier code, tracking object)."""
+    courier = _carrier_code(carrier) or _provider_detect_courier(number)
+    code, payload = _tracking_request("POST", "/trackings/create", {"tracking_number": number, "courier_code": courier})
+    if code in (200, 201, 202):
+        item = _provider_item(payload, number)
+        if item is not None:
+            return courier, item
+    if code in TRACKING_DUPLICATE_CODES or code in (200, 201, 202):
+        # Already registered (e.g. a retry after a partial failure): reuse it.
+        existing = _provider_get(number, courier)
+        if existing is not None:
+            return courier, existing
+        return courier, {}
+    raise _provider_error(code)
+
+
+def _normalize_status(status, substatus="") -> str:
+    status, substatus = str(status or ""), str(substatus or "")
+    if status == "notfound" and substatus == "notfound001":
+        return "info_received"
+    if status == "pickup" and substatus == "pickup002":
+        return "available_for_pickup"
+    return TRACKING_STATUSES.get(status, "pending")
+
+
+def _provider_checkpoints(data: dict) -> list[dict]:
+    """Checkpoints of the tracking, merging the origin and destination courier when both report."""
+    found, seen = [], set()
+    lists = [data.get("trackinfo")]
+    for info in ("origin_info", "destination_info"):
+        lists.append(data[info].get("trackinfo") if isinstance(data.get(info), dict) else None)
+    for items in lists:
+        for c in items or []:
+            if not isinstance(c, dict):
+                continue
+            marker = (c.get("checkpoint_date"), c.get("tracking_detail"))
+            if marker not in seen:
+                seen.add(marker)
+                found.append(c)
+    return found
+
+
+def _normalize_tracking(data: dict, with_location: bool) -> dict:
+    checkpoints = sorted(
+        _provider_checkpoints(data), key=lambda c: str(c.get("checkpoint_date") or ""), reverse=True
+    )[:TRACKING_MAX_CHECKPOINTS]
+    latest = str(checkpoints[0].get("tracking_detail") or "")[:200] if checkpoints else ""
+    return {
+        "status": _normalize_status(data.get("delivery_status"), data.get("substatus")),
+        "message": latest,
+        "estimatedDelivery": str(data.get("scheduled_delivery_date") or "")[:30],
+        "checkpoints": [{
+            "time": str(c.get("checkpoint_date") or ""),
+            "message": str(c.get("tracking_detail") or "")[:200],
+            "status": _normalize_status(c.get("checkpoint_delivery_status"), c.get("checkpoint_delivery_substatus")),
+            **({"location": str(c.get("location") or "")[:80]} if with_location else {}),
+        } for c in checkpoints],
+    }
+
+
+def _get_tracking(kind: str, transaction_id: str, key: str, direction: str):
+    snap = db.collection("shipmentTracking").document(_tracking_doc_id(kind, transaction_id, key, direction)).get()
+    return snap.to_dict() if snap.exists else None
+
+
+def _start_tracking(kind: str, transaction_id: str, shipment: dict, key: str, direction: str,
+                    carrier: str, number: str, image_url: str = "") -> None:
+    """(Re)starts the automatic tracking of a package and fetches its first status."""
+    inbound = direction == "inbound"
+    ref = db.collection("shipmentTracking").document(_tracking_doc_id(kind, transaction_id, key, direction))
+    ref.set({
+        "kind": kind,
+        "transactionId": transaction_id,
+        "shipment": key,
+        "direction": direction,
+        "carrier": carrier,
+        "trackingNumber": number,
+        "imageUrl": image_url,
+        "courierCode": "",
+        "active": True,
+        "unavailable": False,
+        "status": "pending",
+        "checkpoints": [],
+        "failedChecks": 0,
+        "senderId": shipment.get("senderId"),
+        "receiverId": shipment.get("receiverId"),
+        "readers": [shipment.get("senderId") if inbound else shipment.get("receiverId")],
+        "createdAt": firestore.SERVER_TIMESTAMP,
+    })
+    try:
+        _sync_tracking(ref)
+    except Exception as e:
+        # The scheduler retries; the shipment itself must not fail because of the provider.
+        print(f"_start_tracking: first sync of {ref.id} failed: {e}")
+
+
+def _close_tracking(kind: str, transaction_id: str) -> None:
+    for snap in db.collection("shipmentTracking").where("transactionId", "==", transaction_id).get():
+        if (snap.to_dict() or {}).get("kind") == kind:
+            snap.reference.update({"active": False, "closedAt": firestore.SERVER_TIMESTAMP})
+
+
+def _flip_stage(ref, key: str, expected: tuple, fields: dict) -> bool:
+    """Atomically moves a shipment out of one of the `expected` stages; False if it already moved."""
+    @firestore.transactional
+    def _apply(txn):
+        data = ref.get(transaction=txn).to_dict() or {}
+        if ((data.get("shipments") or {}).get(key) or {}).get("stage") not in expected:
+            return False
+        updates = {f"shipments.{key}.{name}": value for name, value in fields.items()}
+        updates[f"shipments.{key}.updatedAt"] = firestore.SERVER_TIMESTAMP
+        txn.update(ref, updates)
+        return True
+
+    return _apply(db.transaction())
+
+
+def _complete_delivery(kind: str, ref, key: str, delivered_by: str) -> bool:
+    """Marks the shipment delivered and, once every shipment is, closes the deal as Completado."""
+    if not _flip_stage(ref, key, ("shipped_to_receiver",), {
+        "stage": "delivered",
+        "deliveredAt": firestore.SERVER_TIMESTAMP,
+        "deliveredBy": delivered_by,
+    }):
+        return False
+    doc = ref.get().to_dict() or {}
+    if all(item.get("stage") == "delivered" for item in (doc.get("shipments") or {}).values()):
+        ref.update({"fulfillmentOpen": False})
+        if kind == "deal" and doc.get("status") == DELIVERY_STATUS:
+            _append_deal_status(ref.id, {
+                "status": "Completado",
+                "details": "Paklan entregó el producto al comprador. El trato quedó completado.",
+                "paymentTransferred": True,
+                "paymentDone": True,
+                "cancelled": False,
+            })
+    shipment = (doc.get("shipments") or {}).get(key) or {}
+    _notify_user(
+        shipment.get("receiverId"), "transaction" if kind == "deal" else "trade", ref.id,
+        "fulfillment_delivered", "Producto entregado",
+        f"{_item_name(doc)} fue entregado. ¡Gracias por usar Paklan!",
+    )
+    return True
+
+
+def _on_tracking_change(track: dict, previous: str, current: str) -> None:
+    """Moves the shipment forward and notifies the parties when the carrier status changes."""
+    kind, key = track["kind"], track["shipment"]
+    ref = db.collection("transactions" if kind == "deal" else "TransactionTrade").document(track["transactionId"])
+    doc = ref.get().to_dict() or {}
+    shipment = (doc.get("shipments") or {}).get(key)
+    if not shipment or doc.get("fulfillmentOpen") is False:
+        return
+    target_type = "transaction" if kind == "deal" else "trade"
+    name = _item_name(doc)
+    sender_id, receiver_id = shipment.get("senderId"), shipment.get("receiverId")
+    problem = current in ("exception", "attempt_failed", "expired")
+
+    if track["direction"] == "inbound":
+        if current in ("in_transit", "out_for_delivery", "attempt_failed", "available_for_pickup", "delivered"):
+            _flip_stage(ref, key, ("awaiting_shipment",), {
+                "stage": "in_transit_to_center",
+                "senderShippedAt": firestore.SERVER_TIMESTAMP,
+            })
+        if current == "delivered":
+            _notify_user(
+                sender_id, target_type, ref.id, "fulfillment_tracking", "Paquete entregado al Centro",
+                f"La paquetería entregó {name} en el Centro de verificación Paklan. Lo revisaremos en breve.",
+            )
+        elif problem:
+            _notify_user(
+                sender_id, target_type, ref.id, "fulfillment_tracking", "Incidencia con tu envío",
+                f"La paquetería reportó una incidencia con el envío de {name}. Si necesitas ayuda abre un caso desde el trato.",
+            )
+        return
+
+    if current == "delivered":
+        _complete_delivery(kind, ref, key, "tracking")
+    elif current == "out_for_delivery":
+        _notify_user(receiver_id, target_type, ref.id, "fulfillment_tracking", "Tu paquete va en reparto",
+                     f"{name} sale hoy a entrega en tu domicilio.")
+    elif current == "in_transit" and previous in ("pending", "info_received"):
+        _notify_user(receiver_id, target_type, ref.id, "fulfillment_tracking", "Tu paquete va en camino",
+                     f"La paquetería recogió {name} y ya está en tránsito.")
+    elif current == "available_for_pickup":
+        _notify_user(receiver_id, target_type, ref.id, "fulfillment_tracking", "Tu paquete está listo para recoger",
+                     f"{name} está disponible para recoger en la paquetería.")
+    elif problem:
+        _notify_user(receiver_id, target_type, ref.id, "fulfillment_tracking", "Incidencia con tu envío",
+                     f"La paquetería reportó una incidencia con la entrega de {name}. Paklan le dará seguimiento.")
+
+
+def _sync_tracking(ref, track: dict | None = None) -> dict:
+    """Asks the provider for the latest status of one tracking doc and applies it."""
+    track = track or (ref.get().to_dict() or {})
+    if not track or not track.get("active") or track.get("unavailable"):
+        return track
+    now = datetime.datetime.now(datetime.timezone.utc)
+    updates: dict = {"lastCheckedAt": firestore.SERVER_TIMESTAMP}
+    try:
+        number, courier = track["trackingNumber"], track.get("courierCode")
+        expected = _carrier_code(track.get("carrier"))
+        # A courier code that no longer matches the carrier mapping is registered again.
+        data = _provider_get(number, courier) if courier and (not expected or courier == expected) else None
+        if data is None:
+            courier, data = _provider_register(number, track.get("carrier"))
+            updates["courierCode"] = courier
+    except _TrackingError as e:
+        failed = int(track.get("failedChecks") or 0) + 1
+        updates.update({"failedChecks": failed, "lastError": e.code})
+        if e.permanent or failed >= TRACKING_MAX_FAILURES:
+            updates.update({"unavailable": True, "active": False})
+        ref.update(updates)
+        return {**track, **updates}
+
+    normalized = _normalize_tracking(data, with_location=track.get("direction") == "inbound")
+    previous, current = track.get("status"), normalized["status"]
+    updates.update({
+        "failedChecks": 0,
+        "lastError": firestore.DELETE_FIELD,
+        "message": normalized["message"],
+        "estimatedDelivery": normalized["estimatedDelivery"],
+        "checkpoints": normalized["checkpoints"],
+        "status": current,
+    })
+    created = track.get("createdAt")
+    expired = hasattr(created, "timestamp") and (now - created).days >= TRACKING_MAX_DAYS
+    if current in ("delivered", "expired") or expired:
+        updates["active"] = False
+        if current != "delivered":
+            updates.update({"unavailable": True, "lastError": "timeout" if expired else "expired"})
+    if current != previous:
+        updates["lastChangedAt"] = firestore.SERVER_TIMESTAMP
+        try:
+            _on_tracking_change({**track, "status": current}, previous, current)
+        except Exception as e:
+            # Keep the previous status/active flag so the next poll retries the side effects.
+            print(f"_on_tracking_change failed for {ref.id}: {e}")
+            for field in ("status", "active", "unavailable", "lastChangedAt"):
+                updates.pop(field, None)
+            updates["lastError"] = "side_effect"
+    ref.update(updates)
+    return {**track, **{k: v for k, v in updates.items() if v is not firestore.DELETE_FIELD}}
+
+
+@scheduler_fn.on_schedule(
+    schedule="*/30 * * * *", region=REGION, secrets=[TRACKINGMORE_API_KEY], memory=256, timeout_sec=300,
+)
+def track_shipments(event: scheduler_fn.ScheduledEvent) -> None:
+    """Polls the carrier status of every package still on its way."""
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=10)
+    for snap in db.collection("shipmentTracking").where("active", "==", True).limit(300).get():
+        track = snap.to_dict() or {}
+        checked = track.get("lastCheckedAt")
+        if hasattr(checked, "timestamp") and checked > cutoff:
+            continue
+        try:
+            _sync_tracking(snap.reference, track)
+        except Exception as e:
+            print(f"track_shipments: {snap.id} failed: {e}")
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION, secrets=[TRACKINGMORE_API_KEY])
+def refresh_shipment_tracking(req: https_fn.CallableRequest) -> dict:
+    """Refreshes the carrier status right now (participants of that package or staff), with a cooldown."""
+    uid = _require_auth(req)
+    kind, transaction_id = req.data.get("kind"), str(req.data.get("transactionId") or "")
+    key, direction = req.data.get("shipment"), req.data.get("direction")
+    if kind not in ("deal", "trade") or direction not in ("inbound", "outbound") or not transaction_id or not key:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Parámetros inválidos.")
+    ref = db.collection("shipmentTracking").document(_tracking_doc_id(kind, transaction_id, str(key), direction))
+    track = ref.get().to_dict() or {}
+    if not track:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Este envío todavía no tiene rastreo.")
+    if uid not in (track.get("readers") or []) and _admin_role(uid) is None:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED, "No puedes consultar este envío.")
+    checked = track.get("lastCheckedAt")
+    cooldown = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=TRACKING_REFRESH_COOLDOWN_S)
+    if hasattr(checked, "timestamp") and checked > cooldown:
+        return {"refreshed": False}
+    _sync_tracking(ref, track)
+    return {"refreshed": True}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION, secrets=[TRACKINGMORE_API_KEY])
+def admin_update_shipment(req: https_fn.CallableRequest) -> dict:
+    """Administración moves a shipment through the Centro de verificación stages."""
+    admin_uid, _ = _require_admin(req)
+    kind, ref, doc, key, shipment = _fulfillment_target(req)
+    action = req.data.get("action")
+    target_type = "transaction" if kind == "deal" else "trade"
+    sender_id, receiver_id = shipment.get("senderId"), shipment.get("receiverId")
+    name = _item_name(doc)
+
+    if action == "attach_guide":
+        _require_stage(shipment, ("awaiting_guide", "awaiting_shipment"))
+        carrier = _clean_text(req.data.get("carrier"), 60)
+        tracking = _clean_tracking_number(req.data.get("trackingNumber"))
+        label_url = _clean_text(req.data.get("labelUrl"), 2000)
+        if not carrier or not label_url:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                "Captura la paquetería, el número de guía y el archivo de la guía.",
+            )
+        _set_shipment(ref, key, {
+            "stage": "awaiting_shipment",
+            "guide": {
+                "carrier": carrier,
+                "trackingNumber": tracking,
+                "labelUrl": label_url,
+                "labelPath": _clean_text(req.data.get("labelPath"), 500),
+            },
+        })
+        _notify_user(
+            sender_id, target_type, ref.id, "fulfillment_guide", "Guía de envío lista",
+            f"Descarga la guía prepagada de {name} y envía el producto al Centro de verificación Paklan.",
+        )
+        _start_tracking(kind, ref.id, shipment, key, "inbound", carrier, tracking)
+
+    elif action == "mark_received":
+        _require_stage(shipment, ("awaiting_shipment", "in_transit_to_center"))
+        _set_shipment(ref, key, {"stage": "at_center", "receivedAt": firestore.SERVER_TIMESTAMP})
+        inbound = db.collection("shipmentTracking").document(_tracking_doc_id(kind, ref.id, key, "inbound"))
+        if inbound.get().exists:
+            inbound.update({"active": False, "closedAt": firestore.SERVER_TIMESTAMP})
+        _notify_user(
+            sender_id, target_type, ref.id, "fulfillment_received", "Producto recibido",
+            f"El Centro de verificación Paklan recibió {name} y lo está revisando.",
+        )
+
+    elif action == "submit_media":
+        _require_stage(shipment, ("at_center", "receiver_rejected"))
+        media = []
+        for item in req.data.get("media") or []:
+            url = _clean_text(item.get("url"), 2000)
+            if url:
+                media.append({
+                    "url": url,
+                    "path": _clean_text(item.get("path"), 500),
+                    "type": "video" if item.get("type") == "video" else "image",
+                })
+        if not media or len(media) > 12:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Agrega entre 1 y 12 fotos o videos."
+            )
+        _set_shipment(ref, key, {
+            "stage": "awaiting_receiver_approval",
+            "media": media,
+            "mediaNote": _clean_text(req.data.get("note"), 300),
+            "mediaSentAt": firestore.SERVER_TIMESTAMP,
+        }, drop=("rejection",))
+        _notify_user(
+            receiver_id, target_type, ref.id, "fulfillment_review", "Revisa tu producto",
+            f"Paklan revisó {name}. Mira las fotos y videos y da tu visto bueno.",
+        )
+
+    elif action == "ship_outbound":
+        _require_stage(shipment, ("approved",))
+        if doc.get("status") not in ("Liberar", DELIVERY_STATUS, "Completado"):
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "Libera el trato antes de enviar el producto al comprador.",
+            )
+        carrier = _clean_text(req.data.get("carrier"), 60)
+        tracking = _clean_tracking_number(req.data.get("trackingNumber"))
+        if not carrier:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Captura la paquetería y el número de guía."
+            )
+        # The photo may show the receiver's address, so it only lives in the tracking doc (receiver + staff read it).
+        image_url = _clean_text(req.data.get("imageUrl"), 2000)
+        _set_shipment(ref, key, {
+            "stage": "shipped_to_receiver",
+            "outbound": {
+                "carrier": carrier,
+                "trackingNumber": tracking,
+            },
+            "shippedAt": firestore.SERVER_TIMESTAMP,
+        })
+        _start_tracking(kind, ref.id, shipment, key, "outbound", carrier, tracking, image_url)
+        _notify_user(
+            receiver_id, target_type, ref.id, "fulfillment_shipped", "Tu producto va en camino",
+            f"Paklan envió {name} a tu dirección ({_tracking_text(carrier, tracking)}).",
+        )
+
+    elif action == "mark_delivered":
+        # The carrier's tracking completes the delivery by itself; this is only a fallback
+        # for packages whose tracking is unavailable or never reports any event.
+        _require_stage(shipment, ("shipped_to_receiver",))
+        track = _get_tracking(kind, ref.id, key, "outbound")
+        if track and not track.get("unavailable") and track.get("checkpoints"):
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "El rastreo automático marcará la entrega en cuanto la paquetería la confirme.",
+            )
+        if len(_clean_text(req.data.get("note"), 300)) < 5:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Indica cómo se confirmó la entrega."
+            )
+        if _complete_delivery(kind, ref, key, f"admin:{admin_uid}") and track:
+            db.collection("shipmentTracking").document(
+                _tracking_doc_id(kind, ref.id, key, "outbound")
+            ).update({"active": False, "closedAt": firestore.SERVER_TIMESTAMP})
+
+    else:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Invalid action.")
+
+    _audit(admin_uid, f"shipment_{action}", f"{kind}:{ref.id}:{key}", _clean_text(req.data.get("note"), 300))
+    return {"success": True}
+
+
+# ============================================================================
+# HELP CASES (user <-> Administración chat linked to a transaction)
+# helpCases/{id}: userId, userName, kind, transactionId, transactionName, status
+# (open|closed), createdAt, updatedAt, lastMessage, lastMessageTime, lastSenderRole,
+# unreadForUser, unreadForAdmin. Messages live in helpCases/{id}/messages.
+# All writes go through the callables below; clients only read (see firestore.rules).
+# ============================================================================
+MAX_HELP_MESSAGE = 2000
+
+
+def _help_message_text(req: https_fn.CallableRequest) -> str:
+    text = str(req.data.get("message") or "").strip()
+    if len(text) < 2:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Escribe tu mensaje.")
+    if len(text) > MAX_HELP_MESSAGE:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, f"El mensaje no puede exceder {MAX_HELP_MESSAGE} caracteres."
+        )
+    return text
+
+
+def _add_help_message(case_ref, sender_id: str, sender_name: str, role: str, text: str) -> None:
+    msg_ref = case_ref.collection("messages").document()
+    msg_ref.set({
+        "messageId": msg_ref.id,
+        "senderId": sender_id,
+        "senderName": sender_name,
+        "senderRole": role,
+        "message": text,
+        "createdTime": firestore.SERVER_TIMESTAMP,
+    })
+    case_ref.update({
+        "lastMessage": text[:200],
+        "lastMessageTime": firestore.SERVER_TIMESTAMP,
+        "lastSenderRole": role,
+        "updatedAt": firestore.SERVER_TIMESTAMP,
+        "unreadForUser": role == "admin",
+        "unreadForAdmin": role == "user",
+    })
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def help_open_case(req: https_fn.CallableRequest) -> dict:
+    """Opens a help case about a transaction the caller takes part in (reuses the open one if any)."""
+    uid = _require_auth(req)
+    kind = req.data.get("kind")
+    transaction_id = str(req.data.get("transactionId") or "")
+    if kind not in ("deal", "trade") or not transaction_id:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Transacción inválida.")
+    text = _help_message_text(req)
+
+    tx = db.collection("transactions" if kind == "deal" else "TransactionTrade").document(transaction_id).get()
+    if not tx.exists:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "La transacción no existe.")
+    tx_data = tx.to_dict() or {}
+    if kind == "deal":
+        members = tx_data.get("members") or {}
+        participants = (members.get("buyerId"), members.get("sellerId"))
+    else:
+        participants = (tx_data.get("traderAId"), tx_data.get("traderBId"))
+    if uid not in participants:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED, "No participas en esta transacción."
+        )
+
+    user_name = _display_name(db.collection("users").document(uid).get()) or "Usuario"
+    existing = [
+        d for d in db.collection("helpCases").where("userId", "==", uid).where("transactionId", "==", transaction_id).get()
+        if (d.to_dict() or {}).get("status") == "open"
+    ]
+    if existing:
+        case_ref = existing[0].reference
+    else:
+        case_ref = db.collection("helpCases").document()
+        case_ref.set({
+            "userId": uid,
+            "userName": user_name,
+            "kind": kind,
+            "transactionId": transaction_id,
+            "transactionName": tx_data.get("name") or tx_data.get("productOffered") or "Transacción",
+            "status": "open",
+            "createdAt": firestore.SERVER_TIMESTAMP,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+            "unreadForUser": False,
+            "unreadForAdmin": True,
+        })
+    _add_help_message(case_ref, uid, user_name, "user", text)
+    return {"caseId": case_ref.id}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def help_send_message(req: https_fn.CallableRequest) -> dict:
+    """Adds a message to a case, as its owner or as Administración."""
+    uid = _require_auth(req)
+    case_ref = db.collection("helpCases").document(str(req.data.get("caseId") or "_"))
+    case = case_ref.get().to_dict() or {}
+    if not case:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "El caso no existe.")
+    text = _help_message_text(req)
+
+    if case.get("userId") == uid:
+        if case.get("status") != "open":
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "Este caso está cerrado."
+            )
+        _add_help_message(case_ref, uid, case.get("userName") or "Usuario", "user", text)
+        return {"success": True}
+
+    if _admin_role(uid) is None:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED, "No tienes acceso a este caso.")
+    _add_help_message(case_ref, uid, "Administración", "admin", text)
+    _notify_user(
+        case.get("userId"), "help", case_ref.id, "help_reply",
+        "Respuesta de Administración", text[:120],
+    )
+    return {"success": True}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def help_mark_read(req: https_fn.CallableRequest) -> dict:
+    uid = _require_auth(req)
+    case_ref = db.collection("helpCases").document(str(req.data.get("caseId") or "_"))
+    case = case_ref.get().to_dict() or {}
+    if case.get("userId") == uid:
+        if case.get("unreadForUser"):
+            case_ref.update({"unreadForUser": False})
+    elif case and _admin_role(uid) is not None:
+        if case.get("unreadForAdmin"):
+            case_ref.update({"unreadForAdmin": False})
+    return {"success": True}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def admin_set_help_status(req: https_fn.CallableRequest) -> dict:
+    _require_admin(req)
+    status = req.data.get("status")
+    if status not in ("open", "closed"):
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Estado inválido.")
+    case_ref = db.collection("helpCases").document(str(req.data.get("caseId") or "_"))
+    case = case_ref.get().to_dict() or {}
+    if not case:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "El caso no existe.")
+    if case.get("status") == status:
+        return {"success": True}
+    case_ref.update({"status": status, "updatedAt": firestore.SERVER_TIMESTAMP})
+    if status == "closed":
+        _notify_user(
+            case.get("userId"), "help", case_ref.id, "help_closed",
+            "Caso de ayuda cerrado", f"Administración cerró tu caso sobre \"{case.get('transactionName', '')}\".",
+        )
+    return {"success": True}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def admin_create_upload(req: https_fn.CallableRequest) -> dict:
+    """
+    Staff-only. Opens a resumable Storage upload session for a guide or verification file,
+    so the client can PUT the bytes without depending on Storage security rules.
+    """
+    import re
+    from urllib.parse import quote
+    from firebase_admin import storage as admin_storage
+
+    _require_admin(req)
+    folder = req.data.get("folder")
+    kind = req.data.get("kind")
+    transaction_id = str(req.data.get("transactionId") or "")
+    file_name = str(req.data.get("fileName") or "archivo")
+    content_type = str(req.data.get("contentType") or "application/octet-stream")
+    if folder not in ("guides", "verification", "outbound") or kind not in ("deal", "trade"):
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Parámetros inválidos.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", transaction_id):
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Transacción inválida.")
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", file_name)[-100:]
+    path = f"{folder}/{kind}/{transaction_id}/{int(datetime.datetime.now().timestamp() * 1000)}_{safe_name}"
+    token = str(uuid.uuid4())
+    bucket = admin_storage.bucket()
+    blob = bucket.blob(path)
+    blob.metadata = {"firebaseStorageDownloadTokens": token}
+    try:
+        upload_url = blob.create_resumable_upload_session(content_type=content_type)
+    except Exception as e:
+        print(f"admin_create_upload failed: {e}")
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INTERNAL, "No se pudo preparar la carga.")
+    url = f"https://firebasestorage.googleapis.com/v0/b/{bucket.name}/o/{quote(path, safe='')}?alt=media&token={token}"
+    return {"uploadUrl": upload_url, "url": url, "path": path, "contentType": content_type}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def fulfillment_mark_shipped(req: https_fn.CallableRequest) -> dict:
+    """The sender confirms the product was handed to the carrier with the prepaid guide."""
+    uid = _require_auth(req)
+    kind, ref, doc, key, shipment = _fulfillment_target(req)
+    if shipment.get("senderId") != uid:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED, "Solo quien envía el producto puede confirmar el envío."
+        )
+    _require_stage(shipment, ("awaiting_shipment",))
+    _set_shipment(ref, key, {"stage": "in_transit_to_center", "senderShippedAt": firestore.SERVER_TIMESTAMP})
+    return {"success": True}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def fulfillment_review(req: https_fn.CallableRequest) -> dict:
+    """The receiver approves or rejects the photos/videos Paklan took of the product."""
+    uid = _require_auth(req)
+    kind, ref, doc, key, shipment = _fulfillment_target(req)
+    if shipment.get("receiverId") != uid:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED, "Solo quien recibe el producto puede dar el visto bueno."
+        )
+    _require_stage(shipment, ("awaiting_receiver_approval",))
+    target_type = "transaction" if kind == "deal" else "trade"
+    name = _item_name(doc)
+
+    if req.data.get("approve") is True:
+        _set_shipment(ref, key, {"stage": "approved", "approvedAt": firestore.SERVER_TIMESTAMP})
+        _notify_user(
+            shipment.get("senderId"), target_type, ref.id, "fulfillment_approved", "Visto bueno recibido",
+            f"El visto bueno de {name} fue recibido. Paklan liberará el trato y enviará el producto.",
+        )
+    else:
+        reason = _clean_text(req.data.get("reason"), 300)
+        if len(reason) < 5:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Indica el motivo por el que no das el visto bueno."
+            )
+        _set_shipment(ref, key, {
+            "stage": "receiver_rejected",
+            "rejection": {"reason": reason, "at": firestore.SERVER_TIMESTAMP},
+        })
+        _notify_user(
+            shipment.get("senderId"), target_type, ref.id, "fulfillment_rejected", "Producto no aprobado",
+            f"El producto de {name} no fue aprobado. Paklan revisará el caso.",
+        )
+    return {"success": True}
+
+
+@https_fn.on_call(max_instances=20, memory=256, region=REGION)
+def admin_cancel_transaction(req: https_fn.CallableRequest) -> dict:
+    """Cancels a paid deal/trade still in verification and refunds it (optionally in full)."""
+    admin_uid, _ = _require_admin(req)
+    kind = req.data.get("kind")
+    transaction_id = req.data.get("transactionId")
+    comment = _clean_text(req.data.get("comment"), 300)
+    full_refund = req.data.get("fullRefund") is True
+    if kind not in ("deal", "trade") or not transaction_id:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "kind and transactionId are required."
+        )
+    if len(comment) < 3:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Agrega el motivo de la cancelación."
+        )
+
+    if kind == "deal":
+        ref = db.collection("transactions").document(transaction_id)
+        doc = ref.get().to_dict() or {}
+        if doc.get("status") != "Depositado":
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "Solo se puede cancelar un trato pendiente de liberar."
+            )
+        payments = [_find_deal_payment(transaction_id, "succeeded")]
+        payments = [(r, d) for r, d in payments if r is not None]
+        participants = list((doc.get("members") or {}).get(k) for k in ("buyerId", "sellerId"))
+    else:
+        ref = db.collection("TransactionTrade").document(transaction_id)
+        doc = ref.get().to_dict() or {}
+        if doc.get("status") != "En verificación":
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION, "Solo se puede cancelar un trueque en verificación."
+            )
+        payments = _find_trade_payments(transaction_id)
+        participants = [doc.get("traderAId"), doc.get("traderBId")]
+
+    if not doc:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Transaction not found.")
+    if full_refund:
+        for payment_ref, _ in payments:
+            payment_ref.update({"fullRefund": True, "updatedAt": firestore.SERVER_TIMESTAMP})
+
+    ref.update({"fulfillmentOpen": False, "cancelComment": comment, "cancelledBy": admin_uid})
+    _close_tracking(kind, transaction_id)
+    if kind == "deal":
+        _append_deal_status(transaction_id, {
+            "status": "Cancelado",
+            "details": f"Cancelado por Paklan: {comment}",
+            "cancelled": True,
+            "paymentDone": False,
+            "cancelledBy": admin_uid,
+        })
+    else:
+        ref.update({
+            "status": "Cancelado",
+            "details": f"Cancelado por Paklan: {comment}",
+            "updatedDate": firestore.SERVER_TIMESTAMP,
+        })
+
+    target_type = "transaction" if kind == "deal" else "trade"
+    for user_id in participants:
+        _notify_user(
+            user_id, target_type, transaction_id, "fulfillment_cancelled", "Trato cancelado por Paklan",
+            f"{_item_name(doc)} fue cancelado: {comment}",
+        )
+    _audit(admin_uid, f"cancel_{kind}", transaction_id, comment)
+    return {"success": True}
+
+
+# ============================================================================
 # IN-PERSON DELIVERY (QR)
 # ============================================================================
 # Only for deals (ISO / sell) whose typeOfDeal is "En persona". After the buyer
@@ -2907,9 +3711,7 @@ def get_deal_qr(req: https_fn.CallableRequest) -> dict:
     import secrets
 
     uid = _require_auth(req)
-    deal_id = req.data.get("transactionId")
-    if not deal_id:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "transactionId is required.")
+    deal_id = _require_param(req, "transactionId")
     deal = _in_person_paid_deal(deal_id)
     if (deal.get("members") or {}).get("buyerId") != uid:
         raise https_fn.HttpsError(

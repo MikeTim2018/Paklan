@@ -5,6 +5,7 @@ import 'package:paklan/common/widgets/appbar/app_bar.dart';
 import 'package:paklan/data/admin/source/admin_service.dart';
 import 'package:paklan/presentation/admin/pages/admin_home.dart';
 import 'package:paklan/presentation/documents/pages/my_documents_page.dart';
+import 'package:paklan/presentation/help/pages/help_page.dart';
 import 'package:paklan/presentation/home/bloc/user_info_display_cubit.dart';
 import 'package:paklan/presentation/home/bloc/user_info_display_state.dart';
 import 'package:paklan/presentation/my_posts/pages/my_posts_page.dart';
@@ -41,8 +42,7 @@ class _MenuPageState extends State<MenuPage> {
           _option(context, Icons.history, 'Transacciones pasadas',
               _SubPage(title: 'Transacciones pasadas', child: TransactionHistory())),
           _option(context, Icons.star_outline, 'Reseñas', const ReviewsPage()),
-          _option(context, Icons.help_outline, 'Ayuda',
-              const _SubPage(title: 'Ayuda', child: _ComingSoon('Próximamente centro de ayuda'))),
+          _option(context, Icons.help_outline, 'Ayuda', const HelpPage()),
           _option(context, Icons.gavel_outlined, 'Términos y condiciones', const TermsPage()),
           FutureBuilder<String>(
             future: _role,
@@ -104,12 +104,4 @@ class _SubPage extends StatelessWidget {
       body: child,
     );
   }
-}
-
-class _ComingSoon extends StatelessWidget {
-  final String text;
-  const _ComingSoon(this.text);
-
-  @override
-  Widget build(BuildContext context) => Center(child: Text(text));
 }

@@ -79,7 +79,7 @@ Stream<QuerySnapshot<Map<String, dynamic>>> getTransactions() {
   
   return FirebaseFirestore.instance
     .collection('transactions')
-    .where("status", whereIn: ["En trato", "Enviado", "Depositado", "Liberar", "Aceptado"])
+    .where("status", whereIn: ["En trato", "Enviado", "Depositado", "Liberar", "En entrega", "Aceptado"])
     .where(
       Filter.or(
         Filter("members.buyerId", isEqualTo: currentUser?.uid),

@@ -30,9 +30,11 @@ import 'package:paklan/domain/transactions/entity/transaction.dart';
 import 'package:paklan/domain/transactions/usecases/update_deal.dart';
 import 'package:paklan/domain/transactions/usecases/get_transaction.dart';
 import 'package:paklan/presentation/payments/pages/payment.dart';
-import 'package:paklan/presentation/payments/pages/seller_onboarding_screen.dart';
+import 'package:paklan/presentation/payments/widgets/payout_account_button.dart';
+import 'package:paklan/presentation/help/widgets/help_button.dart';
 import 'package:paklan/presentation/transactions/bloc/stepper_selection_cubit.dart';
 import 'package:paklan/presentation/transactions/widgets/cancel_deal.dart';
+import 'package:paklan/presentation/fulfillment/shipments_section.dart';
 import 'package:paklan/presentation/transactions/widgets/in_person_qr.dart';
 import 'package:paklan/presentation/transactions/widgets/rating.dart';
 import 'package:paklan/presentation/transactions/widgets/rating_buyer.dart';
@@ -171,6 +173,11 @@ class _TransactionDetailState extends State<TransactionDetail> {
             appBar: BasicAppbar(
               height: 80,
               hideBack: true,
+              action: HelpButton(
+                kind: 'deal',
+                transactionId: widget.transaction.transactionId!,
+                transactionName: widget.transaction.name ?? 'Trato',
+              ),
               title: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -289,9 +296,6 @@ class _TransactionDetailState extends State<TransactionDetail> {
                       // 0 Enviado, 1 Confirmado, 2 Pagado, 3 Verificación Paklan, 4 Completado
                       if(statusEntity.paymentDone!){
                         context.read<StepperSelectionCubit>().selectStep(5);
-                      }
-                      else if(statusEntity.paymentTransferred! && statusEntity.status == 'Liberar'){
-                        context.read<StepperSelectionCubit>().selectStep(4);
                       }
                       else if(statusEntity.paymentTransferred!){
                         context.read<StepperSelectionCubit>().selectStep(3);
@@ -789,7 +793,20 @@ class _TransactionDetailState extends State<TransactionDetail> {
         ),
         Padding(
           padding: const EdgeInsets.only(left: 16.0, right: 16.0, bottom: 20.0),
-          child: actions(context, statusEntity, _currentUserId, widget.transaction),
+          child: Column(
+            children: [
+              actions(context, statusEntity, _currentUserId, widget.transaction),
+              if (widget.transaction.typeOfDeal != 'En persona' && statusEntity.paymentTransferred! && !statusEntity.cancelled!)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: ShipmentsSection(
+                    kind: 'deal',
+                    transactionId: widget.transaction.transactionId!,
+                    currentUserId: _currentUserId,
+                  ),
+                ),
+            ],
+          ),
                 ),
               ],
             ),
@@ -851,8 +868,8 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
                     ? "La entrega en persona fue confirmada y el pago fue liberado al vendedor. El trato quedó completado."
                     : "La entrega en persona fue confirmada y el pago fue transferido a tu cuenta. El trato quedó completado.")
                 : currentUser == 'Comprador'
-                ? "Paklan verificó los productos y el pago fue liberado al vendedor. El trato quedó completado."
-                : "Paklan verificó tus productos y el pago fue transferido a tu cuenta. El trato quedó completado.",
+                ? "Paklan te entregó el producto y el pago fue liberado al vendedor. El trato quedó completado."
+                : "Paklan entregó el producto al comprador y el pago fue transferido a tu cuenta. El trato quedó completado.",
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16),
           ),
@@ -862,13 +879,32 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
           ],
           if (currentUser == 'Vendedor') ...[
             SizedBox(height: 10,),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
-              child: Text("Configurar cuenta de cobro", style: TextStyle(color: Colors.white),),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
-              ),
-            ),
+            const PayoutAccountButton(),
+          ],
+        ],
+      ),
+    );
+  }
+  if(state.status == 'En entrega'){
+    final bool canRateBuyer = currentUser == 'Vendedor' && !_buyerRated;
+    return Padding(
+      padding: const EdgeInsets.all(15.0),
+      child: Column(
+        children: [
+          Text(
+            currentUser == 'Comprador'
+                ? "Paklan verificó el producto, recibió tu visto bueno y liberó el pago al vendedor. Paklan te enviará el producto a tu dirección; cuando te sea entregado el trato quedará completado y podrás calificar al vendedor."
+                : "Paklan verificó tu producto y el pago fue transferido a tu cuenta. El trato quedará completado cuando Paklan entregue el producto al comprador. Mientras tanto ya puedes calificar al comprador.",
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16),
+          ),
+          if (canRateBuyer) ...[
+            SizedBox(height: 10,),
+            calificarUsuario(context, state),
+          ],
+          if (currentUser == 'Vendedor') ...[
+            SizedBox(height: 10,),
+            const PayoutAccountButton(),
           ],
         ],
       ),
@@ -885,20 +921,14 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
                     ? "Entrega confirmada. Estamos liberando el pago al vendedor."
                     : "Entrega confirmada. Estamos transfiriendo el pago a tu cuenta de cobro; si aún no la has configurado, hazlo para recibir el dinero.")
                 : currentUser == 'Comprador'
-                ? "Paklan verificó los productos. Estamos liberando el pago al vendedor."
-                : "Paklan verificó tus productos. Estamos transfiriendo el pago a tu cuenta de cobro; si aún no la has configurado, hazlo para recibir el dinero.",
+                ? "Paklan verificó el producto y recibió tu visto bueno. Estamos liberando el pago al vendedor."
+                : "Paklan verificó tu producto. Estamos transfiriendo el pago a tu cuenta de cobro; si aún no la has configurado, hazlo para recibir el dinero.",
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16),
           ),
           if (currentUser == 'Vendedor') ...[
             SizedBox(height: 10,),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
-              child: Text("Configurar cuenta de cobro", style: TextStyle(color: Colors.white),),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
-              ),
-            ),
+            const PayoutAccountButton(),
           ],
         ],
       ),
@@ -932,19 +962,7 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
               ),
             ),
             SizedBox(height: 10,),
-            Text(
-              "Para recibir el dinero necesitas una cuenta de cobro.",
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: Colors.black54),
-            ),
-            SizedBox(height: 10,),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
-              child: Text("Configurar cuenta de cobro", style: TextStyle(color: Colors.white),),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
-              ),
-            ),
+            const PayoutAccountButton(hint: "Para recibir el dinero necesitas una cuenta de cobro."),
           ],
         ],
       ),
@@ -957,26 +975,14 @@ Widget actions(BuildContext context, StatusEntity state, String currentUserId, T
         children: [
           Text(
             currentUser == 'Comprador'
-                ? "Tu pago está resguardado por Paklan. Los recursos se liberarán al vendedor una vez que Paklan reciba y verifique los productos."
-                : "Para liberar el pago, envía los productos a la bodega de Paklan. Una vez recibidos y verificados, se liberarán los recursos.",
+                ? "Tu pago está resguardado por Paklan. El vendedor enviará el producto al Centro de verificación Paklan; ahí lo revisaremos, te enviaremos fotos y videos para tu visto bueno y, una vez aprobado, liberaremos el pago y te lo enviaremos a tu dirección."
+                : "Tu trato está en revisión por Administración. Paklan te dará una guía prepagada para enviar el producto al Centro de verificación Paklan; una vez recibido y verificado, se liberarán los recursos.",
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16),
           ),
           if (currentUser == 'Vendedor') ...[
             SizedBox(height: 10,),
-            Text(
-              "Para recibir el dinero necesitas una cuenta de cobro.",
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: Colors.black54),
-            ),
-            SizedBox(height: 10,),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(minimumSize: Size(200, 50)),
-              child: Text("Configurar cuenta de cobro", style: TextStyle(color: Colors.white),),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const SellerOnboardingScreen()),
-              ),
-            ),
+            const PayoutAccountButton(hint: "Para recibir el dinero necesitas una cuenta de cobro."),
           ],
         ],
       ),
@@ -1227,7 +1233,7 @@ Builder calificarVendedor(BuildContext mainContext, StatusEntity state) {
               return ElevatedButton(
                 style: ElevatedButton.styleFrom(
                     minimumSize: Size(120, 50),
-                    backgroundColor: Colors.blue,
+                    backgroundColor: AppColors.primaryButton,
                      ),
                 child:  Row(
                 children: [
@@ -1267,7 +1273,7 @@ Builder calificarVendedor(BuildContext mainContext, StatusEntity state) {
               return ElevatedButton(
                 style: ElevatedButton.styleFrom(
                     minimumSize: Size(120, 50),
-                    backgroundColor: Colors.blue,
+                    backgroundColor: AppColors.primaryButton,
                      ),
                 child:  Row(
                 children: [
@@ -1405,7 +1411,7 @@ class StepperDeal extends StatelessWidget {
             child: const Icon(Icons.verified_user_outlined, size: 32),
           ),
           customTitle: Text(
-            inPerson ? "Entrega\n en persona" : "Verificación\n por Paklan",
+            inPerson ? "Entrega\n en persona" : "Centro de\n verificación",
             maxLines: 2,
             textAlign: TextAlign.center,
             style: TextStyle(

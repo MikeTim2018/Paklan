@@ -1,4 +1,5 @@
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:paklan/data/fulfillment/fulfillment_service.dart';
 
 class AdminException implements Exception {
   final String message;
@@ -37,6 +38,9 @@ class PendingRelease {
   final String sellerName;
   final String? updatedDate;
   final String? payoutStatus;
+  final String typeOfDeal;
+  final Map<String, Shipment> shipments;
+  final Map<String, Map<String, dynamic>?> addresses;
 
   PendingRelease.fromMap(Map<String, dynamic> map)
       : kind = (map['kind'] as String?) ?? 'deal',
@@ -49,10 +53,22 @@ class PendingRelease {
         buyerName = (map['buyerName'] as String?) ?? 'Comprador',
         sellerName = (map['sellerName'] as String?) ?? 'Vendedor',
         updatedDate = map['updatedDate'] as String?,
-        payoutStatus = map['payoutStatus'] as String?;
+        payoutStatus = map['payoutStatus'] as String?,
+        typeOfDeal = (map['typeOfDeal'] as String?) ?? '',
+        shipments = Shipment.parseAll(map['shipments']),
+        addresses = {
+          if (map['addresses'] is Map)
+            for (final entry in (map['addresses'] as Map).entries)
+              entry.key.toString():
+                  entry.value is Map ? Map<String, dynamic>.from(entry.value as Map) : null,
+        };
 
   bool get isTrade => kind == 'trade';
-  bool get isReleased => status == 'Liberar';
+  bool get isReleased => status == 'Liberar' || status == 'En entrega';
+  bool get hasFulfillment => shipments.isNotEmpty;
+  bool get parentReleased => status == 'Liberar' || status == 'En entrega' || status == 'Completado';
+  bool get awaitingRelease => status == 'Depositado' || status == 'En verificación';
+  bool get allShipmentsApproved => shipments.values.every((s) => s.stage == 'approved');
 }
 
 class AdminService {

@@ -1,3 +1,4 @@
+import 'package:paklan/data/wishlist/source/wishlist_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -44,6 +45,7 @@ class _TermsGateState extends State<TermsGate> {
   }
 
   Future<void> _decline() async {
+    await WishlistService.instance.stop();
     await FirebaseAuth.instance.signOut();
     if (mounted) AppNavigator.pushAndRemove(context, SigninPage());
   }

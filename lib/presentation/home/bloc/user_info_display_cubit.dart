@@ -16,10 +16,14 @@ class UserInfoDisplayCubit extends Cubit<UserInfoDisplayState> {
 
     _userSubscription = sl<GetUserUseCase>().call().listen(
       (either) {
+        if (isClosed) return;
         either.fold(
           (failure) => emit(LoadUserInfoFailure()),
           (user) => emit(UserInfoLoaded(user: user)),
         );
+      },
+      onError: (_) {
+        if (!isClosed) emit(LoadUserInfoFailure());
       },
     );
   }

@@ -4,7 +4,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:paklan/common/widgets/appbar/app_bar.dart';
 import 'package:paklan/core/configs/theme/app_colors.dart';
 
-const String termsVersion = '2026-12-15';
+const String termsVersion = '2026-12-16';
 
 /// Shows the Términos y condiciones. With [onAccept] it becomes the acceptance screen
 /// (checkbox + buttons); without it it is a read-only page opened from the menu.
